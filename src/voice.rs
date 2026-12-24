@@ -196,3 +196,49 @@ pub fn hint(italian: bool, music: bool) -> String {
     let apps = if apps.is_empty() { "Spotify, Discord, YouTube, WhatsApp".into() } else { apps };
     if italian { format!("NUBI, apri Spotify. NUBI, metti in pausa la musica. App: {apps}.") } else { format!("NUBI, open Spotify. NUBI, pause the music. Apps: {apps}.") }
 }
+
+/// Two listens of the same request: the plain one is better at titles, the one with artists in mind at artists.
+pub fn merge(first: &str, music: &str) -> String {
+    if !about_music(music) || music.len() * 2 < first.len() || music.len() > first.len() * 2 {
+        return first.into(); // with a list of names in mind it can also drift away
+    }
+    let cut = |s: &str| [" di ", " dei ", " degli ", " by "].iter().filter_map(|d| s.to_lowercase().rfind(d).map(|i| (i, d.len()))).max();
+    // lowercase can change lengths in some alphabets: then leave it alone
+    match (cut(first), cut(music)) {
+        (Some((a, _)), Some((b, _))) if first.is_char_boundary(a) && music.is_char_boundary(b) => format!("{}{}", &first[..a], &music[b..]),
+        _ => music.into(),
+    }
+}
+
+/// The speech model sometimes says the same sentence twice.
+pub fn once(s: &str) -> String {
+    let s = s.trim();
+    let parts: Vec<&str> = s.split_inclusive(['.', '!', '?']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    let bare = |p: &str| p.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+    if parts.len() > 1 && parts.iter().all(|p| bare(p) == bare(parts[0])) {
+        return parts[0].into();
+    }
+    // without punctuation: "nubi apri spotify nubi apri spotify"
+    let w: Vec<&str> = s.split_whitespace().collect();
+    for n in (2..=w.len() / 2).filter(|n| w.len() % n == 0) {
+        if w.chunks(n).all(|c| c.iter().map(|x| bare(x)).eq(w[..n].iter().map(|x| bare(x)))) {
+            return w[..n].join(" ");
+        }
+    }
+    s.into()
+}
+
+/// Italian commands the speech model likes to glue together or bend: "mettila canzone", "mette in pausa", "api il blocco notte".
+pub fn tidy(s: &str) -> String {
+    static R: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
+        [(r"(?i)^met+il+a (canzone|musica|traccia)\b", "metti la $1"), (r"(?i)^met+(?:i|e|a|in|i in|e in|a in) pau[sz]a\b", "metti in pausa"), (r"(?i)^(?:api|apr[eo]|avri|abri|atri|atre) (il|la|lo|i|le|l'|\p{Lu})", "apri $1"),
+            (r"(?i)^r?iproduc(?:e|i|ci|ce) ", "riproduci "), (r"(?i)^riproduc[ie](\p{L}{3,}) ", "riproduci $1 "), (r"(?i)\bscrivia ", "scrivi a "), (r"(?i)\bscrive a ", "scrivi a "), (r"(?i)\bblocco ?not+e\b", "blocco note"),
+            (r"(?i)^manda(?:r| a)?vanti\b", "manda avanti"), (r"(?i)\bspot+[iy]f[iy]\b", "Spotify")]
+            .map(|(a, b)| (Regex::new(a).unwrap(), b)).into()
+    });
+    let mut s = s.trim().to_string();
+    for (r, to) in R.iter() {
+        s = r.replace(&s, *to).into_owned();
+    }
+    s
+}

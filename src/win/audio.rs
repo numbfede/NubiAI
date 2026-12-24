@@ -1,6 +1,6 @@
 //! Microphone and Whisper. Audio is transcribed on this PC and never leaves it.
 use crate::strings::tr;
-use crate::voice::{about_music, hint, level, Bursts, Heard, Resampler, Wake, BLOCK, RATE};
+use crate::voice::{about_music, hint, level, merge, once, Bursts, Heard, Resampler, Wake, BLOCK, RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -159,8 +159,8 @@ impl Whisper {
             }
         }
         // sounds come back as [music] or (applause)
-        let s = s.trim();
-        Ok(if s.starts_with(['[', '(', '*', '♪']) { String::new() } else { s.to_string() })
+        let s = once(&s);
+        Ok(if s.starts_with(['[', '(', '*', '♪']) { String::new() } else { s })
     }
 }
 
@@ -315,9 +315,7 @@ impl Listener {
         if !about_music(&first) {
             return first;
         }
-        let second = hear(true);
-        // with a list of names in mind it can also drift away: only take it if it is still about the same thing
-        if about_music(&second) && second.len() * 2 > first.len() && second.len() < first.len() * 2 { second } else { first }
+        merge(&first, &hear(true))
     }
 
     fn finish(&mut self) {

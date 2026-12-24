@@ -324,8 +324,9 @@ impl Fast {
     fn out(&mut self, model: &str, why: BrainError) -> Result<(), BrainError> {
         crate::log(&format!("{model}: {why:?}"));
         self.racers.retain(|r| if r.model == model { r.off.store(true, Ordering::Relaxed); false } else { true });
+        let rest = if why == BrainError::Limit { 20 } else { 180 };
         self.refusals.push(why);
-        self.slow.lock().unwrap().push((model.into(), Instant::now() + Duration::from_secs(300)));
+        self.slow.lock().unwrap().push((model.into(), Instant::now() + Duration::from_secs(rest)));
         if self.winner.is_none() && !self.models.is_empty() {
             self.post();
             return Ok(());
@@ -520,6 +521,7 @@ impl Session for Fast {
                 Msg::Status(403, _) => self.out(&m, BrainError::Key)?,
                 Msg::Status(404, s) if s.to_lowercase().contains("account") => self.out(&m, BrainError::Account)?,
                 Msg::Status(429, _) if self.racers.len() < 2 => return Err(BrainError::Limit),
+                Msg::Status(429, _) => self.out(&m, BrainError::Limit)?,
                 Msg::Status(c, s) => self.out(&m, BrainError::Down(format!("HTTP {c} {s}")))?,
                 Msg::Error(e) => self.out(&m, BrainError::Down(e))?,
                 _ => self.out(&m, BrainError::Down("the connection closed".into()))?,

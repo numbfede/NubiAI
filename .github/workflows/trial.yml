@@ -9,46 +9,16 @@ jobs:
       - run: sudo apt-get update && sudo apt-get install -y mingw-w64 cmake clang ffmpeg
         timeout-minutes: 5
       - run: rustup update stable && rustup default stable && rustup target add x86_64-pc-windows-gnu
-      - run: bash scripts/build-windows.sh
-      - name: Voices
-        run: |
-          pip install -q piper-tts && python -m piper.download_voices it_IT-paola-medium it_IT-riccardo-x_low
-          mkdir wav; n=0
-          while read -r t; do n=$((n+1)); for v in it_IT-paola-medium it_IT-riccardo-x_low; do
-            python -m piper -m $v -f tmp.wav -- "$t" < /dev/null
-            ffmpeg -nostdin -loglevel error -y -i tmp.wav -f lavfi -i "anoisesrc=a=0.006:c=pink" -filter_complex "[0]volume=0.5[a];[a][1]amix=inputs=2:duration=first:normalize=0,aresample=16000" -ac 1 -c:a pcm_s16le -map_metadata -1 -fflags +bitexact -flags:a +bitexact wav/$n-${v:6:1}.wav; done; done <<'T'
-          Nubi, riproduci Siri di tha Suprim
-          Nubi, manda avanti la canzone da Spotifai
-          Nubi, apri Discord e scrivi a Marco che arrivo tra dieci minuti
-          Nubi, metti la canzone Blainding Laits di de Uìkend
-          Nubi, cerca su iutùb come si monta una scheda video
-          Nubi, apri il blocco note e scrivi comprare il latte
-          Nubi, fammi sentire Rockstar di Sfera Ebbasta
-          Nubi, metti in pausa la musica
-          T
-          ls wav
+      - run: bash scripts/build-windows.sh --bin NUBI --example fake_player
       - uses: actions/upload-artifact@v4
-        with: { name: trial, path: "target/x86_64-pc-windows-gnu/release/NUBI.exe\nwav" }
+        with: { name: trial, path: "target/x86_64-pc-windows-gnu/release/NUBI.exe\ntarget/x86_64-pc-windows-gnu/release/examples/fake_player.exe" }
   windows:
     needs: build
     runs-on: windows-latest
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: trial }
+        with: { name: trial, path: built }
       - name: Try
         shell: pwsh
-        run: |
-          $exe = (Get-ChildItem -Recurse NUBI.exe)[0].FullName; $dir = "$env:APPDATA\NUBI"
-          "cores: $env:NUMBER_OF_PROCESSORS"
-          Set-Content page.html "<title>Prova</title><button>Riproduci</button><button>Avanti</button><button>Indietro</button><input aria-label='Cerca'><a href='#'>Playlist</a><button>Mi piace</button>"
-          $chrome = "C:\Program Files\Google\Chrome\Application\chrome.exe"
-          foreach ($f in "UiaProvider","None") {
-            $p = Start-Process $chrome -PassThru -ArgumentList "--user-data-dir=$pwd\u$f","--no-first-run","--disable-features=$f","--app=file:///$($pwd -replace '\\','/')/page.html"; Start-Sleep 8
-            Start-Process $exe -ArgumentList "--look chrome" -Wait; "=== chrome without $f"; Get-Content "$dir\look.txt" -TotalCount 25
-            Get-Process chrome -ErrorAction SilentlyContinue | Stop-Process -Force; Start-Sleep 2
-          }
-          foreach ($w in Get-ChildItem -Recurse -Filter *.wav | Sort-Object Name) {
-            Start-Process $exe -ArgumentList "--transcribe `"$($w.FullName)`"" -Wait
-            "=== $($w.Name)"; Get-Content "$($w.FullName).txt" -Encoding utf8
-          }
-          Get-Content "$dir\nubi.log" -ErrorAction SilentlyContinue
+        run: tests/windows.ps1 built

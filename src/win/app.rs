@@ -491,6 +491,7 @@ impl App {
             View::Question { .. } => self.reply(Err(s)),
             _ if HALT.is_match(&s) => self.halt(),
             _ => {
+                let s = crate::voice::tidy(&s);
                 self.busy(&format!("«{}»", shorten(&s, 48)), false);
                 self.agent.submit(&s, true);
             }
@@ -1030,6 +1031,10 @@ pub fn run() -> windows::core::Result<()> {
         let _ = std::fs::write(crate::config::data_dir().join("look.txt"), out.unwrap_or_else(|e| e));
         return Ok(());
     }
+    if let Some(i) = std::env::args().position(|a| a == "--ask") {
+        ask(&std::env::args().skip(i + 1).collect::<Vec<_>>().join(" "));
+        return Ok(());
+    }
     if let Some(i) = std::env::args().position(|a| a == "--check") {
         check(&std::env::args().skip(i + 1).collect::<Vec<_>>().join(" "));
         return Ok(());
@@ -1102,6 +1107,38 @@ pub fn run() -> windows::core::Result<()> {
         log(&format!("stopped: {e}"));
     }
     r
+}
+
+/// `NUBI.exe --ask manda avanti la canzone`: one request without the interface; every state goes to ask.txt with its time.
+/// Steps that need a yes are refused. The tests on a real Windows use it.
+fn ask(request: &str) {
+    struct Quiet(Instant, Mutex<Vec<String>>, AtomicBool);
+    impl Quiet {
+        fn add(&self, s: String) {
+            self.1.lock().unwrap().push(format!("{:5.1} {s}", self.0.elapsed().as_secs_f32()));
+        }
+    }
+    impl Hooks for Quiet {
+        fn state(&self, t: &str, acting: bool) { self.add(format!("{} {t}", if acting { "acting" } else { "state " })) }
+        fn pointer(&self, _: i32, _: i32, _: &str, _: Option<(i32, i32, i32, i32)>) {}
+        fn pointer_hide(&self) {}
+        fn step_aside(&self) {}
+        fn confirm(&self, t: &str, _: &Stop) -> bool { self.add(format!("confirm {t}")); false }
+        fn ask(&self, t: &str, _: &Stop) -> String { self.add(format!("asks   {t}")); String::new() }
+        fn finished(&self, t: &str, ok: bool, _: bool) { self.add(format!("{} {t}", if ok { "OK" } else { "FAILED" })); self.2.store(true, Ordering::Relaxed) }
+        fn needs_brain(&self) { self.add("FAILED no brain".into()); self.2.store(true, Ordering::Relaxed) }
+    }
+    let ui = Arc::new(Quiet(Instant::now(), Mutex::default(), AtomicBool::new(false)));
+    let cfg = Arc::new(Mutex::new(Config::load()));
+    let agent = Handle::start(Brains::new(cfg, Arc::new(Mutex::new(load_key())), None), ui.clone(), WindowsDesktop::new);
+    agent.submit(&crate::voice::tidy(request), false);
+    let start = Instant::now();
+    while !ui.2.load(Ordering::Relaxed) && start.elapsed() < Duration::from_secs(120) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let mut out = ui.1.lock().unwrap().clone();
+    out.extend(crate::agent::TRACE.lock().unwrap().iter().map(|t| format!("   step {t}")));
+    let _ = std::fs::write(crate::config::data_dir().join("ask.txt"), out.join("\n"));
 }
 
 /// `NUBI.exe --check scrivi nel blocco note`: finds the app, types a word in it, and writes what it saw to check.txt.

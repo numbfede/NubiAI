@@ -535,6 +535,22 @@ fn finds_speech_in_a_noisy_room() {
     assert!(noise(60.0, 0.03).chunks_exact(BLOCK).filter(|x| b.feed(x).is_some()).count() <= 5); // a fan stops counting as speech
 }
 #[test]
+fn mends_what_the_speech_model_bends() {
+    // all of these came out of the real model
+    for (a, b) in [("Mettila canzone blinding lights di The Weeknd", "metti la canzone blinding lights di The Weeknd"), ("Metilla canzone x", "metti la canzone x"), ("mette in pausa la musica", "metti in pausa la musica"), ("metta in pausa la musica.", "metti in pausa la musica."), ("metin pausa la musica", "metti in pausa la musica"),
+        ("api il blocco notte e scrivi latte", "apri il blocco note e scrivi latte"), ("riproduce siri di tha Supreme", "riproduci siri di tha Supreme"), ("riproducisire di tha Supreme", "riproduci sire di tha Supreme"), ("apri discord scrivia Marco", "apri discord scrivi a Marco"),
+        ("apri Spotify", "apri Spotify"), ("riproduci Siri di tha Supreme", "riproduci Siri di tha Supreme"), ("metti la sveglia", "metti la sveglia")] {
+        assert_eq!(tidy(a), b);
+    }
+    assert_eq!(merge("riproduci Siri di Tassupri.", "riproduci silly di tha Supreme."), "riproduci Siri di tha Supreme.");
+    assert_eq!(merge("fammi sentire il rockstar di sfera e basta.", "fammi sentire il rockstar di Sfera Ebbasta."), "fammi sentire il rockstar di Sfera Ebbasta.");
+    assert_eq!(merge("riproduci qualcosa", "Artisti: Salmo, Queen, Drake, Lazza, Blanco, Mahmood, Geolier"), "riproduci qualcosa");
+    assert_eq!(once("Nubi, metti in pausa. Nubi, metti in pausa. Nubi, metti in pausa."), "Nubi, metti in pausa.");
+    assert_eq!(once("NUBI apri spotify nubi apri spotify"), "NUBI apri spotify");
+    assert_eq!(once("scrivi ciao ciao"), "scrivi ciao ciao");
+    assert_eq!(route(&tidy("riproduci Siri di tha Supreme.")).unwrap().name, "siri tha supreme");
+}
+#[test]
 fn knows_what_to_expect() {
     let mut w = Wake::default();
     assert_eq!(w.hear(|| "Nubi apri spotify".into(), || "Nuvi, apri Spotify".into()), Some(Heard::Command("apri Spotify".into())));
