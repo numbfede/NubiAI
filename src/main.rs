@@ -22,7 +22,7 @@ fn transcribe(wav: &str) {
     let t = std::time::Instant::now();
     let heard = r.and_then(|_| w.request("small", &audio));
     let ms = t.elapsed().as_millis();
-    let command = heard.as_deref().ok().and_then(nubi::voice::after_wake).map(|c| nubi::voice::tidy(&c));
+    let command = heard.as_deref().ok().and_then(nubi::voice::command);
     let quick = command.as_deref().and_then(nubi::router::route).map(|a| format!("{:?} {} {}", a.kind, a.keys, if a.name.is_empty() { a.text } else { a.name }));
     out += &format!("heard   {heard:?} ({ms} ms)\ncommand {command:?}\nquick   {quick:?}\n");
     let _ = std::fs::write(format!("{wav}.txt"), out);

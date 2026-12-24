@@ -539,12 +539,17 @@ fn mends_what_the_speech_model_bends() {
     // all of these came out of the real model
     for (a, b) in [("Mettila canzone blinding lights di The Weeknd", "metti la canzone blinding lights di The Weeknd"), ("Metilla canzone x", "metti la canzone x"), ("mette in pausa la musica", "metti in pausa la musica"), ("metta in pausa la musica.", "metti in pausa la musica."), ("metin pausa la musica", "metti in pausa la musica"),
         ("api il blocco notte e scrivi latte", "apri il blocco note e scrivi latte"), ("riproduce siri di tha Supreme", "riproduci siri di tha Supreme"), ("riproducisire di tha Supreme", "riproduci sire di tha Supreme"), ("apri discord scrivia Marco", "apri discord scrivi a Marco"),
-        ("apri Spotify", "apri Spotify"), ("riproduci Siri di tha Supreme", "riproduci Siri di tha Supreme"), ("metti la sveglia", "metti la sveglia")] {
+        ("apri Spotify", "apri Spotify"), ("riproduci Siri di tha Supreme", "riproduci Siri di tha Supreme"), ("metti la sveglia", "metti la sveglia"),
+        ("ti produci siri di tassupri", "riproduci siri di tassupri"), ("Prassima canzone.", "prossima canzone."), ("app Spotify Meti Queen", "apri Spotify Meti Queen"), ("apri Spotify, meti i Queen", "apri Spotify, metti i Queen"),
+        ("salva il file", "salva il file"), ("carica la pagina", "carica la pagina"), ("scrivi a Luca e porta il pane", "scrivi a Luca e porta il pane"), ("open Discord", "open Discord"), ("che ore sono", "che ore sono")] {
         assert_eq!(tidy(a), b);
     }
     assert_eq!(merge("riproduci Siri di Tassupri.", "riproduci silly di tha Supreme."), "riproduci Siri di tha Supreme.");
     assert_eq!(merge("fammi sentire il rockstar di sfera e basta.", "fammi sentire il rockstar di Sfera Ebbasta."), "fammi sentire il rockstar di Sfera Ebbasta.");
     assert_eq!(merge("riproduci qualcosa", "Artisti: Salmo, Queen, Drake, Lazza, Blanco, Mahmood, Geolier"), "riproduci qualcosa");
+    assert_eq!(command("Menubi manda avanti la canzone da Spotify.").as_deref(), Some("manda avanti la canzone da Spotify."));
+    assert_eq!(command("Numbi mette in pausa la musica.").as_deref(), Some("metti in pausa la musica."));
+    assert_eq!(command("Domani piove"), None);
     assert_eq!(once("Nubi, metti in pausa. Nubi, metti in pausa. Nubi, metti in pausa."), "Nubi, metti in pausa.");
     assert_eq!(once("NUBI apri spotify nubi apri spotify"), "NUBI apri spotify");
     assert_eq!(once("scrivi ciao ciao"), "scrivi ciao ciao");

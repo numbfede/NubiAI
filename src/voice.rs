@@ -23,7 +23,7 @@ fn after_almost(text: &str) -> Option<String> {
     let w = first.to_lowercase();
     let n = w.chars().count();
     let same = w.chars().zip("nubi".chars()).filter(|(a, b)| a == b).count();
-    ((3..=6).contains(&n) && same >= 2).then(|| rest.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string())
+    (((3..=6).contains(&n) && same >= 2) || (n <= 8 && w.contains("nubi"))).then(|| rest.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string())
 }
 
 pub fn level(a: &[f32]) -> f32 {
@@ -232,7 +232,7 @@ pub fn once(s: &str) -> String {
 pub fn tidy(s: &str) -> String {
     static R: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         [(r"(?i)^met+il+a (canzone|musica|traccia)\b", "metti la $1"), (r"(?i)^met+(?:i|e|a|in|i in|e in|a in) pau[sz]a\b", "metti in pausa"), (r"(?i)^(?:api|apr[eo]|avri|abri|atri|atre) (il|la|lo|i|le|l'|\p{Lu})", "apri $1"),
-            (r"(?i)^r?iproduc(?:e|i|ci|ce) ", "riproduci "), (r"(?i)^riproduc[ie](\p{L}{3,}) ", "riproduci $1 "), (r"(?i)\bscrivia ", "scrivi a "), (r"(?i)\bscrive a ", "scrivi a "), (r"(?i)\bblocco ?not+e\b", "blocco note"),
+            (r"(?i)^(?:(?:ti|li|di|gli|e|i|ri) ?|r?i)produc(?:e|i|ci|ce) ", "riproduci "), (r"(?i)^app? (\p{Lu})", "apri $1"), (r"(?i)^riproduc[ie](\p{L}{3,}) ", "riproduci $1 "), (r"(?i)\bscrivia ", "scrivi a "), (r"(?i)\bscrive a ", "scrivi a "), (r"(?i)\bblocco ?not+e\b", "blocco note"),
             (r"(?i)^manda(?:r| a)?vanti\b", "manda avanti"), (r"(?i)\bspot+[iy]f[iy]\b", "Spotify")]
             .map(|(a, b)| (Regex::new(a).unwrap(), b)).into()
     });
@@ -240,5 +240,31 @@ pub fn tidy(s: &str) -> String {
     for (r, to) in R.iter() {
         s = r.replace(&s, *to).into_owned();
     }
-    s
+    verbs(&s)
+}
+
+/// "Prassima canzone", "apri Spotify, meti i Queen": a verb that is one letter off, where a verb is expected.
+fn verbs(s: &str) -> String {
+    const WANTED: [&str; 15] = ["apri", "riproduci", "metti", "manda", "salta", "alza", "abbassa", "cerca", "scrivi", "chiudi", "prossima", "ferma", "torna", "riprendi", "fammi"];
+    // words that are fine as they are, and too close to one of the above
+    const FINE: [&str; 21] = ["salva", "porta", "forma", "firma", "conta", "crea", "copia", "alta", "alzo", "cerco", "metto", "manca", "banda", "terna", "torno", "april", "cerchi", "carica", "leggi", "aria", "alba"];
+    let one_off = |a: &str, b: &str| {
+        let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+        let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+        let tail = a.iter().rev().zip(b.iter().rev()).take_while(|(x, y)| x == y).count();
+        a.len().abs_diff(b.len()) <= 1 && head + tail + 1 >= a.len().max(b.len())
+    };
+    let mut start = true;
+    s.split(' ').map(|w| {
+        let bare = w.trim_matches(|c: char| !c.is_alphanumeric());
+        let low = bare.to_lowercase();
+        let fix = (start && low.chars().count() >= 4 && !WANTED.contains(&low.as_str()) && !FINE.contains(&low.as_str())).then(|| WANTED.iter().find(|v| one_off(&low, v))).flatten();
+        start = w.ends_with(',') || matches!(low.as_str(), "e" | "poi");
+        match fix { Some(v) => w.replace(bare, v), None => w.to_string() }
+    }).collect::<Vec<_>>().join(" ")
+}
+
+/// The request in what was heard after the name, mended; None when the name isn't there.
+pub fn command(heard: &str) -> Option<String> {
+    after_wake(heard).or_else(|| after_almost(heard)).map(|c| tidy(&c))
 }

@@ -167,7 +167,9 @@ impl Whisper {
     pub fn request(&mut self, model: &str, audio: &[f32]) -> Result<String, String> {
         let it = self.language == "it";
         let first = self.hear(model, audio, &hint(it, false))?;
-        if !about_music(&first) {
+        // "pausa" or "next song" need no names: only looking for a song is worth a second listen
+        let known = crate::router::route(&crate::voice::command(&first).unwrap_or_else(|| crate::voice::tidy(&first)));
+        if !about_music(&first) || known.is_some_and(|a| a.keys != "song") {
             return Ok(first);
         }
         let second = self.hear(model, audio, &hint(it, true))?;

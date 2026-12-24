@@ -10,6 +10,7 @@ Remove-Item $log -ErrorAction SilentlyContinue
 $env:NVIDIA_API_KEY = "nvapi-test"
 Start-Process python -ArgumentList "$PSScriptRoot\fake_nvidia.py" -RedirectStandardOutput "$env:TEMP\nv.txt" -WindowStyle Hidden
 $player = Start-Process "$env:TEMP\sp\Spotify.exe" -PassThru
+Get-Process notepad -ErrorAction SilentlyContinue | Stop-Process -Force
 Start-Process notepad
 Start-Sleep 5
 
