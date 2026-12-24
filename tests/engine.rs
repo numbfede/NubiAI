@@ -139,7 +139,7 @@ fn say(v: &[Value]) -> Reply { Reply::Say(lines(v)) }
 fn lines(v: &[Value]) -> String { v.iter().map(Value::to_string).collect::<Vec<_>>().join("\n") }
 
 static ONE: Mutex<()> = Mutex::new(());
-struct Run { did: Vec<String>, end: Option<(String, bool)>, asked: Vec<String>, claude: Vec<String>, lost: bool, _one: MutexGuard<'static, ()> }
+struct Run { took: Duration, did: Vec<String>, end: Option<(String, bool)>, asked: Vec<String>, claude: Vec<String>, lost: bool, _one: MutexGuard<'static, ()> }
 #[derive(Default)]
 struct Setup { claude: Option<Vec<String>>, key: bool, yes: bool, request: Option<&'static str>, els: Option<Vec<Element>>, held_ms: u64, stop_ms: u64, wins: Vec<Win>, then: Option<(isize, bool)> }
 
@@ -172,10 +172,11 @@ fn go(setup: Setup, cfg: Config) -> Run {
         }
         if setup.stop_ms > 0 && start.elapsed().as_millis() as u64 > setup.stop_ms { h.stop(); }
     }
+    let took = start.elapsed();
     drop(h);
     let claude = std::fs::read_to_string(&log).unwrap_or_default().lines().map(String::from).collect();
     let _ = std::fs::remove_dir_all(dir);
-    let r = Run { did: did.lock().unwrap().clone(), end: ui.end.lock().unwrap().clone(), asked: ui.asked.lock().unwrap().clone(), claude, lost: ui.lost.load(Ordering::Relaxed), _one: one };
+    let r = Run { took, did: did.lock().unwrap().clone(), end: ui.end.lock().unwrap().clone(), asked: ui.asked.lock().unwrap().clone(), claude, lost: ui.lost.load(Ordering::Relaxed), _one: one };
     r
 }
 fn which(n: &str) -> String { std::env::split_paths("/usr/local/bin:/usr/bin").map(|d| d.join(n)).find(|p| p.exists()).unwrap().to_string_lossy().into() }
@@ -373,10 +374,8 @@ fn asking_for_songs() {
 #[test]
 fn a_slow_model_gets_competition() {
     let s = nvidia(vec![Reply::Silence(9000), say(&[done("ok")])]);
-    *FIRST_WORD.lock().unwrap() = Duration::from_secs(14);
-    let t = Instant::now();
     let r = go(Setup { key: true, ..Default::default() }, fast(&s));
-    assert!(r.end.unwrap().0 == "ok" && t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+    assert!(r.end.unwrap().0 == "ok" && r.took < Duration::from_secs(5), "{:?}", r.took);
 }
 #[test]
 fn done_then_all_over_again_ends_there() {
