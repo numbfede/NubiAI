@@ -228,9 +228,10 @@ fn questions_go_back_to_the_model() {
 }
 #[test]
 fn stop_works_midway() {
-    let t = Instant::now();
     let r = go(Setup { stop_ms: 1200, ..claude(&[&[json!({"do": "wait", "ms": 9000}), click(1)]]) }, cfg());
-    assert!(r.did.is_empty() && r.end.unwrap().0 == "Stopped." && t.elapsed() < Duration::from_secs(3));
+    assert!(r.did.is_empty(), "it still did {:?}", r.did);
+    assert_eq!(r.end.unwrap().0, "Stopped.");
+    assert!(r.took < Duration::from_secs(3), "{:?}", r.took); // only the request, not the wait for the other tests
 }
 #[test]
 fn waits_while_ctrl_is_held() {
