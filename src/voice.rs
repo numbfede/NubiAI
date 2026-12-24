@@ -16,6 +16,16 @@ pub fn after_wake(text: &str) -> Option<String> {
     WAKE.captures(text.trim()).map(|m| m[1].trim().to_string())
 }
 
+/// "Nuvi, apri..." once the quick model is already sure that it was the name.
+fn after_almost(text: &str) -> Option<String> {
+    let t = text.trim();
+    let (first, rest) = t.split_once(|c: char| !c.is_alphanumeric()).unwrap_or((t, ""));
+    let w = first.to_lowercase();
+    let n = w.chars().count();
+    let same = w.chars().zip("nubi".chars()).filter(|(a, b)| a == b).count();
+    ((3..=6).contains(&n) && same >= 2).then(|| rest.trim_start_matches(|c: char| !c.is_alphanumeric()).trim().to_string())
+}
+
 pub fn level(a: &[f32]) -> f32 {
     if a.is_empty() { 0.0 } else { (a.iter().map(|v| v * v).sum::<f32>() / a.len() as f32).sqrt() }
 }
@@ -102,7 +112,9 @@ impl Wake {
             return (!s.is_empty()).then(|| Heard::Command(after_wake(&s).unwrap_or(s)));
         }
         after_wake(&quick())?;
-        let cmd = after_wake(&good())?; // the precise model has the last word
+        let good = good();
+        // the precise model has the last word, but it may spell the name in its own way
+        let cmd = after_wake(&good).or_else(|| after_almost(&good))?;
         if cmd.is_empty() {
             self.armed = true;
             return Some(Heard::Name);
@@ -111,29 +123,76 @@ impl Wake {
     }
 }
 
-/// Any microphone rate to 16 kHz.
+/// Any microphone rate to 16 kHz, with a proper filter: whatever is above 8 kHz would otherwise fold back into the
+/// speech, right where "s", "f" and "t" live.
 pub struct Resampler {
     step: f64,
     pos: f64,
-    last: f32,
-    low: f32,
-    k: f32,
+    taps: usize,
+    /// one row of weights for each fraction of a sample
+    table: Vec<f32>,
+    hist: Vec<f32>,
 }
+const PHASES: usize = 128;
 
 impl Resampler {
     pub fn new(from: u32) -> Self {
         let step = from as f64 / RATE as f64;
-        Resampler { step, pos: 0.0, last: 0.0, low: 0.0, k: if step > 1.0 { (1.6 / step as f32).min(1.0) } else { 1.0 } }
+        let cut = 0.94 / step.max(1.0); // of half the input rate
+        let half = (20.0 * step.max(1.0)).ceil() as usize;
+        let taps = half * 2;
+        let mut table = Vec::with_capacity(PHASES * taps);
+        for p in 0..PHASES {
+            let f = p as f64 / PHASES as f64;
+            let row: Vec<f64> = (0..taps).map(|i| {
+                let x = i as f64 - (half as f64 - 1.0) - f;
+                let a = std::f64::consts::PI * x * cut;
+                let sinc = if x.abs() < 1e-9 { 1.0 } else { a.sin() / a };
+                let w = (std::f64::consts::PI * x / (2.0 * half as f64)).cos().max(0.0);
+                sinc * w * w
+            }).collect();
+            let sum: f64 = row.iter().sum();
+            table.extend(row.iter().map(|v| (v / sum) as f32));
+        }
+        Resampler { step, pos: 0.0, taps, table, hist: vec![0.0; half - 1] }
     }
     pub fn feed(&mut self, input: &[f32], out: &mut Vec<f32>) {
-        for &v in input {
-            self.low += (v - self.low) * self.k; // gentle low-pass against aliasing
-            while self.pos < 1.0 {
-                out.push(self.last + (self.low - self.last) * self.pos as f32);
-                self.pos += self.step;
-            }
-            self.pos -= 1.0;
-            self.last = self.low;
+        self.hist.extend_from_slice(input);
+        while self.pos as usize + self.taps <= self.hist.len() {
+            let i = self.pos as usize;
+            let row = ((self.pos - i as f64) * PHASES as f64) as usize * self.taps;
+            out.push(self.hist[i..i + self.taps].iter().zip(&self.table[row..row + self.taps]).map(|(a, b)| a * b).sum());
+            self.pos += self.step;
         }
+        let used = (self.pos as usize).min(self.hist.len());
+        self.hist.drain(..used);
+        self.pos -= used as f64;
     }
+}
+
+// ------------------------------------------------------------------ words worth expecting
+
+/// Names of open apps and artists that were played on this PC. They only help the speech model spell them right.
+pub static HINTS: std::sync::Mutex<(Vec<String>, Vec<String>)> = std::sync::Mutex::new((vec![], vec![]));
+
+/// A request about music deserves a second listen with artists in mind.
+pub fn about_music(s: &str) -> bool {
+    static M: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:riprodu\w*|suona\w*|ascolta\w*|sentire|canzon\w*|brano|album|playlist|spotif\w*|spotyf\w*|play|song|music\w*)\b").unwrap());
+    M.is_match(s)
+}
+
+/// What the speech model should have in mind: the way requests sound, and the names in them.
+pub fn hint(italian: bool, music: bool) -> String {
+    let h = HINTS.lock().unwrap();
+    let join = |v: &[String], n: usize| v.iter().take(n).cloned().collect::<Vec<_>>().join(", ");
+    if music {
+        let known = if italian { "tha Supreme, Salmo, Sfera Ebbasta, Marracash, Geolier, Lazza, Blanco, Mahmood, Pinguini Tattici Nucleari, Queen, The Weeknd, Drake, Travis Scott, Eminem" } else {
+            "The Weeknd, Queen, Drake, Taylor Swift, Travis Scott, Eminem, Kendrick Lamar, Billie Eilish, Arctic Monkeys" };
+        let own = join(&h.1, 25);
+        return if italian { format!("NUBI, riproduci una canzone su Spotify. Artisti: {own}{}{known}.", if own.is_empty() { "" } else { ", " }) } else {
+            format!("NUBI, play a song on Spotify. Artists: {own}{}{known}.", if own.is_empty() { "" } else { ", " }) };
+    }
+    let apps = join(&h.0, 10);
+    let apps = if apps.is_empty() { "Spotify, Discord, YouTube, WhatsApp".into() } else { apps };
+    if italian { format!("NUBI, apri Spotify. NUBI, metti in pausa la musica. App: {apps}.") } else { format!("NUBI, open Spotify. NUBI, pause the music. Apps: {apps}.") }
 }

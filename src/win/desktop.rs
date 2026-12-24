@@ -116,6 +116,30 @@ fn description(path: &str) -> Option<String> {
     }
 }
 
+/// Spotify, Discord and other Chromium apps only describe their page once an assistive tool has asked the page itself,
+/// which is a window inside the window.
+fn wake_page(w: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn add(w: HWND, l: LPARAM) -> windows::core::BOOL {
+        if class(w).starts_with("Chrome_RenderWidgetHostHWND") {
+            (*(l.0 as *mut Vec<HWND>)).push(w);
+        }
+        true.into()
+    }
+    let mut pages: Vec<HWND> = vec![];
+    let _ = unsafe { EnumChildWindows(Some(w), Some(add), LPARAM(&mut pages as *mut _ as isize)) };
+    for p in &pages {
+        let mut raw = std::ptr::null_mut();
+        unsafe {
+            if AccessibleObjectFromWindow(*p, OBJID_CLIENT.0 as u32, &IAccessible::IID, &mut raw).is_ok() && !raw.is_null() {
+                let page = IAccessible::from_raw(raw);
+                let me = VARIANT::from(0i32);
+                let _ = (page.get_accName(&me), page.get_accRole(&me), page.accChildCount());
+            }
+        }
+    }
+    pages
+}
+
 /// The screens, left to right.
 fn monitors() -> Vec<HMONITOR> {
     unsafe extern "system" fn add(m: HMONITOR, _: HDC, _: *mut RECT, l: LPARAM) -> windows::core::BOOL {
@@ -206,6 +230,7 @@ pub struct WindowsDesktop {
     names: HashMap<String, String>,
     /// browser-like windows that stayed silent even after a second look
     silent: Vec<isize>,
+    hinted: std::time::Instant,
     shot: Option<(i32, i32, f32)>,
     native: Vec<IUIAutomationElement>,
     apps: Apps,
@@ -251,7 +276,7 @@ impl WindowsDesktop {
             APPS.store(v.len() as u32, Ordering::Relaxed);
             *a.lock().unwrap() = Some(v);
         });
-        Ok(WindowsDesktop { uia, last: HWND::default(), pinned: HWND::default(), names: HashMap::new(), silent: vec![], shot: None, native: vec![], apps })
+        Ok(WindowsDesktop { uia, last: HWND::default(), pinned: HWND::default(), names: HashMap::new(), silent: vec![], hinted: std::time::Instant::now() - Duration::from_secs(9), shot: None, native: vec![], apps })
     }
 
     /// The window to work in: the pinned one or a dialog of it, else the one in front.
@@ -305,7 +330,7 @@ impl WindowsDesktop {
     }
 
     /// Everything readable in a window and its open menus.
-    fn read(&mut self, w: HWND) -> Vec<Element> {
+    fn read(&mut self, w: HWND, pages: &[HWND]) -> Vec<Element> {
         self.native.clear();
         // menus and drop-downs are separate windows
         let mut roots: Vec<HWND> = windows().into_iter().filter(|x| {
@@ -313,6 +338,7 @@ impl WindowsDesktop {
             *x != w && (c == "#32768" || (pid(*x) == pid(w) && ["popup", "menu", "dropdown", "combolbox"].iter().any(|s| c.contains(s))))
         }).take(3).collect();
         roots.push(w);
+        roots.extend(pages);
         let mut items = vec![];
         for r in roots {
             let Some((uia, cache, cond)) = &self.uia else { break };
@@ -366,6 +392,15 @@ impl WindowsDesktop {
 impl Desktop for WindowsDesktop {
     fn track(&mut self) {
         self.front();
+        if self.hinted.elapsed() > Duration::from_secs(12) {
+            self.hinted = std::time::Instant::now();
+            let screens = [];
+            let mut apps: Vec<String> = self.app_windows().into_iter().take(12).map(|w| self.win(w, &screens).app).collect();
+            apps.sort();
+            apps.dedup();
+            crate::voice::HINTS.lock().unwrap().0 = apps;
+            media::learn_artists();
+        }
     }
 
     fn snapshot(&mut self) -> Screen {
@@ -375,15 +410,16 @@ impl Desktop for WindowsDesktop {
         }
         bring(w);
         let id = w.0 as isize;
-        let (mut elements, mut truncated) = pick(self.read(w));
+        let (mut elements, mut truncated) = pick(self.read(w, &[]));
         // Spotify, Discord, browsers: the first question only wakes their accessibility up
         if self.uia.is_some() && class(w).starts_with("Chrome_") && !self.silent.contains(&id) {
             for _ in 0..3 {
                 if elements.len() >= 12 {
                     break;
                 }
-                std::thread::sleep(Duration::from_millis(300));
-                (elements, truncated) = pick(self.read(w));
+                let pages = wake_page(w);
+                std::thread::sleep(Duration::from_millis(350));
+                (elements, truncated) = pick(self.read(w, &pages));
             }
             if elements.len() < 12 {
                 self.silent.push(id);
@@ -445,6 +481,9 @@ impl Desktop for WindowsDesktop {
         }
         let c = class(root).to_lowercase();
         c == "#32768" || c.contains("popup") || c.contains("menu") || unsafe { GetAncestor(root, GA_ROOTOWNER) } == mine
+    }
+    fn song(&mut self, app: &str) -> Option<(String, String, bool)> {
+        media::song_of(app)
     }
     fn media(&mut self, act: &str, app: &str, times: u32) -> Result<String, String> {
         match media::control(act, app, times) {

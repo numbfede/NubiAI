@@ -135,6 +135,17 @@ pub fn mentioned(request: &str, installed: &[String]) -> Option<usize> {
     }).max_by_key(|i| installed[*i].len())
 }
 
+/// Whether a song is the one asked for, give or take what a microphone makes of it ("das supreme", "thasup").
+pub fn sounds_like(want: &str, title: &str, artist: &str) -> bool {
+    let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 || w.chars().all(|c| c.is_ascii_digit())).filter(|w| !["the", "una", "del", "dei", "feat", "con"].contains(w)).map(String::from).collect::<Vec<_>>();
+    let have = words(&format!("{title} {artist}"));
+    let want = words(want);
+    let near = |a: &String| have.iter().any(|b| a == b || (a.chars().count() > 3 && (distance(a, b) <= a.chars().count() / 4 || b.contains(a.as_str()) || (b.chars().count() > 3 && a.contains(b.as_str())))));
+    let plain_title = words(title.split(['(', '[', '-']).next().unwrap_or(title));
+    let whole_title = !plain_title.is_empty() && plain_title.iter().all(|t| want.iter().any(|w| w == t || (t.chars().count() > 3 && distance(w, t) <= t.chars().count() / 4)));
+    !want.is_empty() && (whole_title || want.iter().filter(|w| near(w)).count() * 2 >= want.len())
+}
+
 /// Which player somebody means, from the ids Windows gives them ("Spotify.exe", "SpotifyAB.SpotifyMusic_zpd...!Spotify", "MSEdge").
 pub fn player(want: &str, ids: &[String]) -> Option<usize> {
     let want = want.trim().to_lowercase();

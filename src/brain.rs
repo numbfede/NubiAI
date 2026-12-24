@@ -66,10 +66,14 @@ pub type Stop = Arc<AtomicBool>;
 pub trait Session: Send {
     fn fast(&self) -> bool;
     fn send(&mut self, text: &str, jpeg: Option<Vec<u8>>) -> Result<(), BrainError>;
-    /// The next piece of text; `None` when the turn is over (or was stopped).
+    /// The next piece of text; `None` when the turn is over (or was stopped). An empty piece means "still waiting".
     fn next(&mut self, stop: &Stop) -> Result<Option<String>, BrainError>;
     fn alive(&mut self) -> bool {
         true
+    }
+    /// The turn is complete: don't wait for the rest. False when the rest has to be read anyway.
+    fn cut(&mut self) -> bool {
+        false
     }
 }
 
@@ -252,6 +256,16 @@ impl ThinkFilter {
 }
 
 pub static FIRST_WORD: Mutex<Duration> = Mutex::new(Duration::from_secs(14));
+/// Free models go silent without warning: after this long, another one gets the same question, and the first to answer wins.
+const PATIENCE: Duration = Duration::from_millis(2500);
+/// A model that stops in the middle of its answer.
+const PAUSE: Duration = Duration::from_secs(5);
+
+struct Racer {
+    model: String,
+    asked: Instant,
+    off: Arc<AtomicBool>,
+}
 
 pub struct Fast {
     key: String,
@@ -260,10 +274,19 @@ pub struct Fast {
     messages: Vec<Value>,
     http: ureq::Agent,
     slow: Arc<Mutex<Vec<(String, Instant)>>>,
+    /// not asked yet, best first
     models: Vec<String>,
-    rx: Option<Receiver<Msg>>,
+    racers: Vec<Racer>,
+    /// the one that is answering
+    winner: Option<String>,
+    /// shared between requests: who answered last
+    best: Arc<Mutex<Option<(String, Instant)>>>,
+    tx: Sender<(String, Msg)>,
+    rx: Receiver<(String, Msg)>,
+    open: bool,
     asked: Instant,
-    began: bool,
+    latest: Instant,
+    ticked: Instant,
     said: String,
     /// why each model said no
     refusals: Vec<BrainError>,
@@ -271,7 +294,7 @@ pub struct Fast {
 }
 
 impl Fast {
-    pub fn new(cfg: &Config, key: &str, http: ureq::Agent, slow: Arc<Mutex<Vec<(String, Instant)>>>) -> Result<Fast, BrainError> {
+    pub fn new(cfg: &Config, key: &str, http: ureq::Agent, slow: Arc<Mutex<Vec<(String, Instant)>>>, best: Arc<Mutex<Option<(String, Instant)>>>) -> Result<Fast, BrainError> {
         if key.is_empty() {
             return Err(BrainError::Key);
         }
@@ -279,40 +302,57 @@ impl Fast {
         if !base.starts_with("https://") && !base.starts_with("http://127.0.0.1") && !base.starts_with("http://localhost") {
             return Err(BrainError::Down("the address must use https".into()));
         }
+        let (tx, rx) = channel();
+        let now = Instant::now();
         Ok(Fast {
             key: key.into(), url: format!("{base}/chat/completions"), cfg: cfg.clone(), messages: vec![json!({"role": "system", "content": format!("{PROMPT}{FAST_EXTRA}")})],
-            http, slow, models: vec![], rx: None, asked: Instant::now(), began: false, said: String::new(), refusals: vec![], think: ThinkFilter::default(),
+            http, slow, models: vec![], racers: vec![], winner: None, best, tx, rx, open: false, asked: now, latest: now, ticked: now, said: String::new(), refusals: vec![], think: ThinkFilter::default(),
         })
     }
+    /// Asks the next model, without giving up on the ones already asked.
     fn post(&mut self) {
-        let body = json!({"model": self.models[0], "messages": self.messages, "max_tokens": 700, "temperature": 0.1, "stream": true, "chat_template_kwargs": {"enable_thinking": false}});
-        let (tx, rx) = channel();
-        let (http, url, key) = (self.http.clone(), self.url.clone(), self.key.clone());
-        std::thread::spawn(move || read(http, &url, &key, body, tx));
-        (self.rx, self.asked, self.began, self.think) = (Some(rx), Instant::now(), false, ThinkFilter::default());
+        let model = self.models.remove(0);
+        let body = json!({"model": model, "messages": self.messages, "max_tokens": 700, "temperature": 0.1, "stream": true, "chat_template_kwargs": {"enable_thinking": false}});
+        let (http, url, key, tx) = (self.http.clone(), self.url.clone(), self.key.clone(), self.tx.clone());
+        let off = Arc::new(AtomicBool::new(false));
+        let (m, o) = (model.clone(), off.clone());
+        std::thread::spawn(move || read(http, &url, &key, body, |msg| { let _ = tx.send((m.clone(), msg)); }, &o));
+        self.latest = Instant::now();
+        self.racers.push(Racer { model, asked: Instant::now(), off });
     }
-    /// This model didn't answer; another one may.
-    fn other(&mut self, why: BrainError) -> Result<(), BrainError> {
-        let bad = self.models.remove(0);
-        crate::log(&format!("{bad}: {why:?}"));
+    /// This model is out; the others go on, and the next one gets a chance.
+    fn out(&mut self, model: &str, why: BrainError) -> Result<(), BrainError> {
+        crate::log(&format!("{model}: {why:?}"));
+        self.racers.retain(|r| if r.model == model { r.off.store(true, Ordering::Relaxed); false } else { true });
         self.refusals.push(why);
-        self.slow.lock().unwrap().push((bad, Instant::now() + Duration::from_secs(300)));
-        if self.models.is_empty() || !self.said.is_empty() {
-            self.rx = None;
-            // the most useful reason, not just the last one
-            let all = std::mem::take(&mut self.refusals);
-            let same = |e: &BrainError| all.iter().all(|x| x == e);
-            return Err(if same(&BrainError::Account) || same(&BrainError::Key) { all[0].clone() } else {
-                all.iter().find(|e| matches!(e, BrainError::Down(_))).or(all.first()).cloned().unwrap_or(BrainError::Key)
-            });
+        self.slow.lock().unwrap().push((model.into(), Instant::now() + Duration::from_secs(300)));
+        if self.winner.is_none() && !self.models.is_empty() {
+            self.post();
+            return Ok(());
         }
-        self.post();
-        Ok(())
+        if self.winner.is_none() && !self.racers.is_empty() {
+            return Ok(());
+        }
+        self.close();
+        // the most useful reason, not just the last one
+        let all = std::mem::take(&mut self.refusals);
+        let same = |e: &BrainError| all.iter().all(|x| x == e);
+        Err(if same(&BrainError::Account) || same(&BrainError::Key) { all[0].clone() } else {
+            all.iter().find(|e| matches!(e, BrainError::Down(_))).or(all.first()).cloned().unwrap_or(BrainError::Key)
+        })
+    }
+    /// Hangs up on everybody.
+    fn close(&mut self) {
+        for r in self.racers.drain(..) {
+            r.off.store(true, Ordering::Relaxed);
+        }
+        let (tx, rx) = channel(); // whatever they still say goes nowhere
+        (self.tx, self.rx, self.open) = (tx, rx, false);
     }
     fn finish(&mut self) {
         let said = std::mem::take(&mut self.said);
         self.messages.push(json!({"role": "assistant", "content": if said.is_empty() { "(stopped)" } else { &said }}));
-        self.rx = None;
+        self.close();
     }
 }
 
@@ -330,40 +370,39 @@ pub fn system_tls() -> Option<ureq::Agent> {
 /// Tries a key right away: how long the first word took, or what is wrong.
 pub fn try_key(cfg: &Config, key: &str) -> Result<Duration, BrainError> {
     let http = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(6)).timeout_read(Duration::from_secs(40)).build();
-    let mut s = Fast::new(cfg, key, http, Default::default())?;
+    let mut s = Fast::new(cfg, key, http, Default::default(), Default::default())?;
     let (stop, t) = (Stop::default(), Instant::now());
     s.send("No screen this time. Answer with done and the text \"ciao\".", None)?;
     let mut first = None;
-    while s.next(&stop)?.is_some() {
-        first.get_or_insert(t.elapsed());
+    while let Some(p) = s.next(&stop)? {
+        if !p.is_empty() {
+            first.get_or_insert(t.elapsed());
+        }
     }
     first.ok_or(BrainError::Down("empty answer".into()))
 }
 
-fn read(mut http: ureq::Agent, url: &str, key: &str, mut body: Value, tx: Sender<Msg>) {
+fn read(mut http: ureq::Agent, url: &str, key: &str, mut body: Value, tx: impl Fn(Msg), off: &AtomicBool) {
     let mut switched = false;
     for attempt in 0..3 {
         let r = http.post(url).set("Authorization", &format!("Bearer {key}")).set("Accept", "text/event-stream").send_json(&body);
         match r {
             Ok(r) => {
                 for line in BufReader::new(r.into_reader()).lines() {
-                    let Ok(line) = line else {
-                        let _ = tx.send(Msg::Exit);
-                        return;
-                    };
+                    if off.load(Ordering::Relaxed) {
+                        return; // somebody else was faster, or the user stopped: this closes the connection
+                    }
+                    let Ok(line) = line else { return tx(Msg::Exit) };
                     let Some(data) = line.trim().strip_prefix("data:") else { continue };
                     if data.trim() == "[DONE]" {
                         break;
                     }
                     let Ok(v) = serde_json::from_str::<Value>(data) else { continue };
                     if let Some(t) = v["choices"][0]["delta"]["content"].as_str().filter(|t| !t.is_empty()) {
-                        if tx.send(Msg::Text(t.into())).is_err() {
-                            return; // stopped: dropping the reader closes the connection
-                        }
+                        tx(Msg::Text(t.into()));
                     }
                 }
-                let _ = tx.send(Msg::End);
-                return;
+                return tx(Msg::End);
             }
             // not every model knows the no-thinking switch
             Err(ureq::Error::Status(400 | 422, _)) if attempt < 2 && body.get("chat_template_kwargs").is_some() => {
@@ -372,16 +411,14 @@ fn read(mut http: ureq::Agent, url: &str, key: &str, mut body: Value, tx: Sender
             Err(ureq::Error::Status(code, r)) => {
                 let mut s = String::new();
                 let _ = r.into_reader().take(300).read_to_string(&mut s);
-                let _ = tx.send(Msg::Status(code, s.replace(key, "***")));
-                return;
+                return tx(Msg::Status(code, s.replace(key, "***")));
             }
             Err(e) if !switched && system_tls().is_some() => {
                 crate::log(&format!("trying Windows' own TLS after: {}", e.to_string().replace(key, "***")));
                 (http, switched) = (system_tls().unwrap(), true);
             }
             Err(e) => {
-                let _ = tx.send(Msg::Error(e.to_string().replace(key, "***")));
-                return;
+                return tx(Msg::Error(e.to_string().replace(key, "***")));
             }
         }
     }
@@ -416,46 +453,92 @@ impl Session for Fast {
         let slow = self.slow.lock().unwrap().iter().filter(|s| s.1 > Instant::now()).map(|s| s.0.clone()).collect::<Vec<_>>();
         let awake: Vec<_> = all.iter().filter(|m| !m.is_empty() && !slow.contains(m)).cloned().collect();
         self.models = if awake.is_empty() { all } else { awake };
+        // whoever answered a moment ago is the best bet
+        if let Some((m, _)) = self.best.lock().unwrap().as_ref().filter(|b| b.1.elapsed() < Duration::from_secs(600)) {
+            if let Some(i) = self.models.iter().position(|x| x == m) {
+                self.models[..=i].rotate_right(1);
+            }
+        }
         self.said.clear();
+        (self.open, self.winner, self.think) = (true, None, ThinkFilter::default());
+        let now = Instant::now();
+        (self.asked, self.latest, self.ticked) = (now, now, now);
         self.post();
         Ok(())
     }
     fn next(&mut self, stop: &Stop) -> Result<Option<String>, BrainError> {
         while !stop.load(Ordering::Relaxed) {
-            let Some(rx) = &self.rx else { return Ok(None) };
-            match rx.recv_timeout(Duration::from_millis(30)) {
-                Ok(Msg::Text(t)) => {
-                    self.began = true;
+            if !self.open {
+                return Ok(None);
+            }
+            let Ok((m, msg)) = self.rx.recv_timeout(Duration::from_millis(30)) else {
+                let limit = *FIRST_WORD.lock().unwrap();
+                if self.winner.is_some() {
+                    if self.latest.elapsed() > PAUSE {
+                        crate::log("the answer stopped halfway: using what is there");
+                        let rest = self.think.flush();
+                        self.said.push_str(&rest);
+                        self.finish();
+                        return Ok(Some(rest).filter(|r| !r.is_empty()));
+                    }
+                } else if let Some(r) = self.racers.iter().find(|r| r.asked.elapsed() > limit).map(|r| r.model.clone()) {
+                    self.out(&r, BrainError::Down(format!("silent for {} s", limit.as_secs())))?;
+                } else if !self.models.is_empty() && self.racers.len() < 3 && self.latest.elapsed() > PATIENCE {
+                    self.post();
+                } else if self.ticked.elapsed() > Duration::from_secs(1) {
+                    self.ticked = Instant::now();
+                    return Ok(Some(String::new()));
+                }
+                continue;
+            };
+            if self.winner.as_ref().is_some_and(|w| *w != m) || !self.racers.iter().any(|r| r.model == m) {
+                continue; // too late
+            }
+            match msg {
+                Msg::Text(t) => {
+                    self.latest = Instant::now();
+                    if self.winner.is_none() {
+                        crate::log(&format!("{m}: first word after {:.1} s", self.asked.elapsed().as_secs_f32()));
+                        self.racers.retain(|r| if r.model == m { true } else { r.off.store(true, Ordering::Relaxed); false });
+                        *self.best.lock().unwrap() = Some((m.clone(), Instant::now()));
+                        self.winner = Some(m);
+                    }
                     let t = self.think.feed(&t);
                     if !t.is_empty() {
                         self.said.push_str(&t);
                         return Ok(Some(t));
                     }
                 }
-                Ok(Msg::End) => {
+                Msg::End => {
                     let rest = self.think.flush();
                     self.said.push_str(&rest);
                     self.finish();
                     return Ok(Some(rest).filter(|r| !r.is_empty()));
                 }
-                Ok(Msg::Status(401, _)) => return Err(BrainError::Key),
+                Msg::Status(401, _) => return Err(BrainError::Key),
                 // 403 can be the key, or only this model still waiting to be activated
-                Ok(Msg::Status(403, _)) => self.other(BrainError::Key)?,
-                Ok(Msg::Status(404, s)) if s.to_lowercase().contains("account") => self.other(BrainError::Account)?,
-                Ok(Msg::Status(429, _)) => return Err(BrainError::Limit),
-                Ok(Msg::Status(c, s)) => self.other(BrainError::Down(format!("HTTP {c} {s}")))?,
-                Ok(Msg::Error(e)) => self.other(BrainError::Down(e))?,
-                Err(RecvTimeoutError::Timeout) => {
-                    let limit = *FIRST_WORD.lock().unwrap();
-                    if !self.began && self.asked.elapsed() > limit {
-                        self.other(BrainError::Down(format!("silent for {} s", limit.as_secs())))?;
-                    }
-                }
-                _ => self.other(BrainError::Down("the connection closed".into()))?,
+                Msg::Status(403, _) => self.out(&m, BrainError::Key)?,
+                Msg::Status(404, s) if s.to_lowercase().contains("account") => self.out(&m, BrainError::Account)?,
+                Msg::Status(429, _) if self.racers.len() < 2 => return Err(BrainError::Limit),
+                Msg::Status(c, s) => self.out(&m, BrainError::Down(format!("HTTP {c} {s}")))?,
+                Msg::Error(e) => self.out(&m, BrainError::Down(e))?,
+                _ => self.out(&m, BrainError::Down("the connection closed".into()))?,
             }
         }
         self.finish();
         Ok(None)
+    }
+    fn cut(&mut self) -> bool {
+        if self.open {
+            self.finish();
+        }
+        true
+    }
+}
+
+impl Drop for Fast {
+    fn drop(&mut self) {
+        self.close();
     }
 }
 
@@ -469,13 +552,14 @@ pub struct Brains {
     ready: Option<(Claude, String)>,
     http: ureq::Agent,
     slow: Arc<Mutex<Vec<(String, Instant)>>>,
+    best: Arc<Mutex<Option<(String, Instant)>>>,
 }
 
 impl Brains {
     pub fn new(cfg: Arc<Mutex<Config>>, key: Arc<Mutex<String>>, command: Option<Vec<String>>) -> Self {
         // one agent for everything: connections, and their TLS handshakes, get reused
         let http = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(6)).timeout_read(Duration::from_secs(40)).build();
-        Brains { cfg, key, command, ready: None, http, slow: Arc::default() }
+        Brains { cfg, key, command, ready: None, http, slow: Arc::default(), best: Arc::default() }
     }
     fn now(&self) -> Config {
         self.cfg.lock().unwrap().clone()
@@ -502,7 +586,7 @@ impl Brains {
         let key = self.key.lock().unwrap().clone();
         if !claude {
             if c.brain != "claude" && !key.is_empty() {
-                return Ok(Box::new(Fast::new(&c, &key, self.http.clone(), self.slow.clone())?));
+                return Ok(Box::new(Fast::new(&c, &key, self.http.clone(), self.slow.clone(), self.best.clone())?));
             }
             if c.brain == "fast" {
                 return Err(BrainError::Key);

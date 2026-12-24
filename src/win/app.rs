@@ -742,7 +742,7 @@ impl App {
             self.quit = true;
             return;
         }
-        let _ = unsafe { RegisterHotKey(Some(self.hub), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32) };
+        let _ = unsafe { RegisterHotKey(Some(self.hub), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).or_else(|_| RegisterHotKey(Some(self.hub), 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE.0 as u32)) };
         self.island.cfg.skip_update = show(r.version);
         *self.cfg.lock().unwrap() = self.island.cfg.clone();
         let _ = self.island.cfg.save();
@@ -1020,6 +1020,16 @@ pub fn run() -> windows::core::Result<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     std::panic::set_hook(Box::new(|p| log(&format!("panic: {p}"))));
+    if let Some(i) = std::env::args().position(|a| a == "--look") {
+        use crate::agent::Desktop;
+        let app = std::env::args().skip(i + 1).collect::<Vec<_>>().join(" ");
+        let out = WindowsDesktop::new().map(|mut d| match d.focus(&app) {
+            Ok(()) => { let s = d.snapshot(); format!("{} items\n{}", s.elements.len(), s.describe()) }
+            Err(e) => format!("FAIL {e}"),
+        });
+        let _ = std::fs::write(crate::config::data_dir().join("look.txt"), out.unwrap_or_else(|e| e));
+        return Ok(());
+    }
     if let Some(i) = std::env::args().position(|a| a == "--check") {
         check(&std::env::args().skip(i + 1).collect::<Vec<_>>().join(" "));
         return Ok(());
@@ -1030,7 +1040,8 @@ pub fn run() -> windows::core::Result<()> {
     register(CLASS, Some(wndproc));
     register("NubiHub", Some(wndproc));
     let hub = super::window::create("NubiHub", WINDOW_EX_STYLE(0))?;
-    let hot = unsafe { RegisterHotKey(Some(hub), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32) };
+    // the Claude app uses Ctrl+Alt+Space too: then Ctrl+Shift+Space does it
+    let hot = unsafe { RegisterHotKey(Some(hub), 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_SPACE.0 as u32).or_else(|_| RegisterHotKey(Some(hub), 1, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, VK_SPACE.0 as u32)) };
 
     let (tx, rx) = channel();
     let post = Post { tx, thread: unsafe { GetCurrentThreadId() } };

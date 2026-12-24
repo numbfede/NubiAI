@@ -1,6 +1,6 @@
 //! Microphone and Whisper. Audio is transcribed on this PC and never leaves it.
 use crate::strings::tr;
-use crate::voice::{level, Bursts, Heard, Resampler, Wake, BLOCK, RATE};
+use crate::voice::{about_music, hint, level, Bursts, Heard, Resampler, Wake, BLOCK, RATE};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -125,13 +125,14 @@ impl Whisper {
         self.loaded.insert(model.into(), c);
         Ok(())
     }
-    pub fn hear(&mut self, model: &str, audio: &[f32]) -> Result<String, String> {
+    /// `hint`: names and phrases to expect.
+    pub fn hear(&mut self, model: &str, audio: &[f32], hint: &str) -> Result<String, String> {
         let st = self.loaded.get_mut(model).ok_or("model not loaded")?;
-        let mut p = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
+        let mut p = FullParams::new(if model == "tiny" { SamplingStrategy::Greedy { best_of: 1 } } else { SamplingStrategy::BeamSearch { beam_size: 5, patience: -1.0 } });
         let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
         p.set_n_threads((threads / 2).clamp(2, 8) as i32);
         p.set_language(Some(&self.language));
-        p.set_initial_prompt("NUBI");
+        p.set_initial_prompt(hint);
         p.set_no_context(true);
         p.set_no_timestamps(true);
         p.set_single_segment(true);
@@ -144,7 +145,9 @@ impl Whisper {
         p.set_print_timestamps(false);
         // Whisper normally thinks about 30 seconds of sound even for a 2-second request.
         let seconds = audio.len() as f32 / RATE as f32;
-        p.set_audio_ctx(((seconds * 50.0) as i32 + 128).clamp(384, 1500));
+        // Too short a window costs accuracy, so the precise models get some room.
+        let room = if model == "tiny" { 128 } else { 256 };
+        p.set_audio_ctx(((seconds * 50.0) as i32 + room).clamp(384, 1500));
         // it refuses clips shorter than a second
         let mut clip = audio.to_vec();
         clip.resize(clip.len().max(RATE + RATE / 5), 0.0);
@@ -163,7 +166,8 @@ impl Whisper {
 
 enum Mode {
     Wait,
-    Record { auto: bool, since: Instant },
+    /// `ending`: the key was released; the last syllable is still on its way
+    Record { auto: bool, since: Instant, ending: Option<Instant> },
 }
 
 struct Listener {
@@ -176,6 +180,8 @@ struct Listener {
     hands_free: bool,
     mode: Mode,
     clip: Vec<f32>,
+    /// the last moments before anybody asked: people start talking while they press the key
+    ring: std::collections::VecDeque<f32>,
     bursts: Bursts,
     wake: Wake,
     armed_at: Instant,
@@ -184,7 +190,7 @@ struct Listener {
 
 impl Listener {
     fn new(rx: Receiver<Tell>, level: Arc<AtomicU32>, deaf: Arc<AtomicBool>, out: Box<dyn Fn(Event) + Send>) -> Self {
-        Listener { rx, level, deaf, out, whisper: Whisper::new("en"), model: "small".into(), hands_free: false, mode: Mode::Wait, clip: vec![], bursts: Bursts::new(0.6), wake: Wake::default(), armed_at: Instant::now(), broken: None }
+        Listener { rx, level, deaf, out, whisper: Whisper::new("en"), model: "small".into(), hands_free: false, mode: Mode::Wait, clip: vec![], ring: Default::default(), bursts: Bursts::new(0.85), wake: Wake::default(), armed_at: Instant::now(), broken: None }
     }
 
     fn microphone(tx: Sender<Vec<f32>>) -> Result<(cpal::Stream, Resampler), String> {
@@ -275,13 +281,17 @@ impl Listener {
                 self.bursts.reset();
             }
             Tell::Start { auto } => {
-                self.clip.clear();
+                self.clip = self.ring.drain(..).collect();
                 self.bursts.reset();
                 self.wake.disarm();
                 self.broken = None;
-                self.mode = Mode::Record { auto, since: Instant::now() };
+                self.mode = Mode::Record { auto, since: Instant::now(), ending: None };
             }
-            Tell::Finish if matches!(self.mode, Mode::Record { .. }) => self.finish(),
+            Tell::Finish if matches!(self.mode, Mode::Record { .. }) => {
+                if let Mode::Record { ending, .. } = &mut self.mode {
+                    *ending = Some(Instant::now());
+                }
+            }
             _ => {
                 self.mode = Mode::Wait;
                 self.clip.clear();
@@ -296,10 +306,18 @@ impl Listener {
             (self.out)(Event::Error(format!("{} {e}", tr("Riconoscimento vocale non disponibile:", "Speech recognition isn't available:"))));
             return String::new();
         }
-        self.whisper.hear(&model, audio).unwrap_or_else(|e| {
+        let it = self.whisper.language == "it";
+        let mut hear = |music| self.whisper.hear(&model, audio, &hint(it, music)).unwrap_or_else(|e| {
             super::log(&format!("whisper: {e}"));
             String::new()
-        })
+        });
+        let first = hear(false);
+        if !about_music(&first) {
+            return first;
+        }
+        let second = hear(true);
+        // with a list of names in mind it can also drift away: only take it if it is still about the same thing
+        if about_music(&second) && second.len() * 2 > first.len() && second.len() < first.len() * 2 { second } else { first }
     }
 
     fn finish(&mut self) {
@@ -318,15 +336,18 @@ impl Listener {
 
     fn block(&mut self, b: &[f32]) {
         match self.mode {
-            Mode::Record { auto, since } => {
+            Mode::Record { auto, since, ending } => {
                 self.level.store(level(b).to_bits(), Ordering::Relaxed);
                 self.clip.extend_from_slice(b);
                 let quiet = self.bursts.feed(b).is_some();
-                if auto && (quiet || (since.elapsed() > Duration::from_secs(7) && !self.bursts.speaking())) || since.elapsed() > Duration::from_secs(60) {
+                if auto && (quiet || (since.elapsed() > Duration::from_secs(7) && !self.bursts.speaking())) || since.elapsed() > Duration::from_secs(60) || ending.is_some_and(|t| t.elapsed() > Duration::from_millis(280)) {
                     self.finish();
                 }
             }
             Mode::Wait if self.hands_free => {
+                self.ring.extend(b);
+                let extra = self.ring.len().saturating_sub(RATE * 2 / 5);
+                self.ring.drain(..extra);
                 if self.deaf.load(Ordering::Relaxed) {
                     return self.bursts.reset(); // NUBI is speaking
                 }
@@ -339,7 +360,7 @@ impl Listener {
                 }
                 let Some(audio) = self.bursts.feed(b) else { return };
                 let mut wake = std::mem::take(&mut self.wake);
-                let quick = if wake.armed() { String::new() } else { self.whisper.hear("tiny", &audio).unwrap_or_default() };
+                let quick = if wake.armed() { String::new() } else { self.whisper.hear("tiny", &audio, "NUBI").unwrap_or_default() };
                 let heard = wake.hear(|| quick, || self.precise(&audio));
                 self.wake = wake;
                 match heard {

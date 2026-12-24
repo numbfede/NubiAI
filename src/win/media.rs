@@ -54,6 +54,44 @@ pub fn playing() -> Vec<String> {
     }).unwrap_or_default()
 }
 
+/// Artists played on this PC, so the speech model can spell them. The list stays in %APPDATA%\\NUBI\\artists.txt.
+pub fn learn_artists() {
+    std::thread::spawn(|| {
+        let path = crate::config::data_dir().join("artists.txt");
+        let mut known: Vec<String> = std::fs::read_to_string(&path).unwrap_or_default().lines().map(String::from).collect();
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        let Ok(m) = manager() else { return };
+        let before = known.clone();
+        for (id, s) in all(&m) {
+            // a browser's "artist" is usually the name of a channel
+            if ["chrome", "edge", "firefox", "308046b0", "opera", "brave", "vivaldi"].iter().any(|b| id.to_lowercase().contains(b)) {
+                continue;
+            }
+            for a in song(&s).1.split(&[',', ';'][..]).map(str::trim).filter(|a| (2..40).contains(&a.chars().count())) {
+                known.retain(|k| k != a);
+                known.insert(0, a.into());
+            }
+        }
+        known.truncate(40);
+        if known != before {
+            let _ = std::fs::write(&path, known.join("\n"));
+        }
+        crate::voice::HINTS.lock().unwrap().1 = known;
+    });
+}
+
+/// (title, artist, playing) of one player.
+pub fn song_of(app: &str) -> Option<(String, String, bool)> {
+    let app = app.to_string();
+    within(Duration::from_millis(900), move || {
+        let v = all(&manager().ok()?);
+        let ids: Vec<String> = v.iter().map(|x| x.0.clone()).collect();
+        let s = &v[player(&app, &ids)?].1;
+        let (t, a) = song(s);
+        Some((t, a, status(s) == Some(Status::Playing)))
+    }).flatten()
+}
+
 fn sentence((title, artist): &(String, String)) -> String {
     let t = crate::actions::shorten(title, 60);
     if title.is_empty() { tr("Fatto!", "Done!").into() } else if artist.is_empty() { format!("{} «{t}».", tr("Ora c'è", "Now playing")) } else {

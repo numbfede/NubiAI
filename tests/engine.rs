@@ -27,6 +27,8 @@ struct Desk {
     /// after the first click another window comes up: because of the click, or because the user went there
     then: Option<(isize, bool)>,
     under: bool,
+    typed: String,
+    playing: Option<(String, String, bool)>,
 }
 
 fn el(role: &'static str, name: &str, y: i32) -> Element {
@@ -37,6 +39,7 @@ impl Desktop for Desk {
     fn windows(&mut self) -> Vec<Win> { self.wins.clone() }
     fn pin(&mut self, w: isize) { self.pinned = w }
     fn in_front(&mut self) -> (isize, bool) { (self.hwnd, self.under) }
+    fn song(&mut self, _: &str) -> Option<(String, String, bool)> { self.playing.clone() }
     fn arrived(&mut self, _: &str, before: isize, _: Duration) -> Option<isize> { (self.hwnd != before).then_some(self.hwnd) }
     fn media(&mut self, act: &str, app: &str, n: u32) -> Result<String, String> { self.did.lock().unwrap().push(format!("media {act} {app} {n}")); Ok("Now playing X.".into()) }
     fn snapshot(&mut self) -> Screen {
@@ -67,8 +70,12 @@ impl Desktop for Desk {
         }
         Ok(())
     }
-    fn type_text(&mut self, s: &str, _: bool, _: &Stop) -> Result<(), String> { self.did.lock().unwrap().push(format!("type {s}")); Ok(()) }
-    fn key(&mut self, k: &str, _: u32) -> Result<(), String> { self.did.lock().unwrap().push(format!("key {k}")); Ok(()) }
+    fn type_text(&mut self, s: &str, _: bool, _: &Stop) -> Result<(), String> { self.typed = s.into(); self.did.lock().unwrap().push(format!("type {s}")); Ok(()) }
+    fn key(&mut self, k: &str, _: u32) -> Result<(), String> { 
+        self.did.lock().unwrap().push(format!("key {k}"));
+        if k == "enter" && self.typed.contains("supreme") { self.playing = Some(("SIRI".into(), "thasup".into(), true)); }
+        Ok(())
+    }
     fn scroll(&mut self, up: bool, _: u32) -> Result<(), String> { self.did.lock().unwrap().push(format!("scroll {up}")); Ok(()) }
     fn open(&mut self, w: &str) -> Result<(), String> { self.did.lock().unwrap().push(format!("open {w}")); self.hwnd += 1; Ok(()) }
     fn focus(&mut self, _: &str) -> Result<(), String> { self.hwnd = 77; Ok(()) }
@@ -151,7 +158,7 @@ fn go(setup: Setup, cfg: Config) -> Run {
     els[5].password = true;
     let did = Did::default();
     let held = Arc::new(AtomicBool::new(setup.held_ms > 0));
-    let desk = Desk { did: did.clone(), hwnd: 10, pos: (0, 0), held: held.clone(), els: setup.els.unwrap_or(els), wins: setup.wins.clone(), pinned: 0, then: setup.then, under: false };
+    let desk = Desk { did: did.clone(), hwnd: 10, pos: (0, 0), held: held.clone(), els: setup.els.unwrap_or(els), wins: setup.wins.clone(), pinned: 0, then: setup.then, under: false, typed: String::new(), playing: Some(("Innuendo".into(), "Queen".into(), true)) };
     let ui = Arc::new(Ui { yes: setup.yes, ..Default::default() });
     let brains = Brains::new(Arc::new(Mutex::new(cfg)), Arc::new(Mutex::new(if setup.key { "nvapi-test".into() } else { String::new() })), setup.claude.map(|_| fake));
     let h = Handle::start(brains, ui.clone(), move || Ok(desk));
@@ -173,6 +180,12 @@ fn go(setup: Setup, cfg: Config) -> Run {
 }
 fn which(n: &str) -> String { std::env::split_paths("/usr/local/bin:/usr/bin").map(|d| d.join(n)).find(|p| p.exists()).unwrap().to_string_lossy().into() }
 fn claude(turns: &[&[Value]]) -> Setup { Setup { claude: Some(turns.iter().map(|t| lines(t)).collect()), ..Default::default() } }
+/// The last words without the "Done!" that says something was done.
+fn said(r: &Run) -> String {
+    let (t, ok) = r.end.clone().unwrap();
+    assert!(ok, "{t}");
+    ["Done!", "All done!"].iter().find_map(|h| t.strip_prefix(h)).unwrap_or_else(|| panic!("doesn't say it is done: {t}")).trim().to_string()
+}
 fn done(s: &str) -> Value { json!({"do": "done", "text": s}) }
 fn click(i: i64) -> Value { json!({"do": "click", "id": i}) }
 fn cfg() -> Config { Config::default() }
@@ -182,7 +195,7 @@ fn fast(s: &Server) -> Config { Config { fast_url: s.url.clone(), ..cfg() } }
 fn clicks_types_and_finishes() {
     let r = go(claude(&[&[click(1), json!({"do": "type", "id": 5, "text": "Ada"}), json!({"do": "look"})], &[done("Created.")]]), cfg());
     assert_eq!(r.did, ["click 40,10", "click 40,210", "type Ada"]);
-    assert_eq!(r.end, Some(("Created.".into(), true)));
+    assert_eq!(said(&r), "Created.");
     assert!(r.claude.len() == 2 && r.claude[0].contains("please do it") && r.claude[0].contains("[1] Button"));
 }
 #[test]
@@ -230,7 +243,7 @@ fn login_error_is_explained() {
 }
 #[test]
 fn no_brain_shows_where_to_fix_it() {
-    let r = go(Setup { request: Some("apri spotify e metti i queen"), ..Default::default() }, cfg());
+    let r = go(Setup { request: Some("apri spotify e abbassa la luminosità"), ..Default::default() }, cfg());
     assert!(r.lost && r.did.is_empty());
 }
 #[test]
@@ -242,7 +255,7 @@ fn quick_commands_need_no_brain() {
 fn fast_brain_works_alone_and_hides_its_thoughts() {
     let s = nvidia(vec![say(&[json!({"do": "click", "id": 1, "name": "New"})]), Reply::Say(format!("<think>{}\n</think>{}", json!({"do": "key", "keys": "a"}), done("ok")))]);
     let r = go(Setup { key: true, ..claude(&[]) }, fast(&s));
-    assert!(r.did == ["click 40,10"] && r.end.unwrap().0 == "ok" && r.claude.is_empty());
+    assert!(r.did == ["click 40,10"] && said(&r) == "ok" && r.claude.is_empty());
     let g = s.got.lock().unwrap();
     assert!(g[1].0 == "Bearer nvapi-test" && g[1].1["chat_template_kwargs"]["enable_thinking"] == false);
     let u: Vec<_> = g[1].1["messages"].as_array().unwrap().iter().filter(|m| m["role"] == "user").map(|m| m["content"].as_str().unwrap()).collect();
@@ -256,7 +269,7 @@ fn wrong_number_right_name() {
 #[test]
 fn done_too_early_is_checked_unless_the_number_is_there() {
     let s = nvidia(vec![say(&[click(1), done("Created!")]), say(&[done("Really")])]);
-    assert_eq!(go(Setup { key: true, ..Default::default() }, fast(&s)).end.unwrap().0, "Really");
+    assert_eq!(said(&go(Setup { key: true, ..Default::default() }, fast(&s))), "Really");
     let s = nvidia(vec![say(&[json!({"do": "type", "text": "x"}), done("It's 1042")])]);
     let mut e: Vec<_> = (0..4).map(|i| el("Button", ["a", "b", "c", "d"][i as usize], i * 30)).collect();
     e.push(el("Text", "Display is 1,042", 300));
@@ -267,7 +280,7 @@ fn done_too_early_is_checked_unless_the_number_is_there() {
 fn stuck_hands_over_with_progress() {
     let s = nvidia(vec![say(&[click(1), click(99)]), say(&[click(99)])]);
     let r = go(Setup { key: true, ..claude(&[&[done("by Claude")]]) }, fast(&s));
-    assert!(r.end.unwrap().0 == "by Claude" && r.claude[0].contains("ALREADY DONE: click") && r.claude[0].contains("please do it"));
+    assert!(said(&r) == "by Claude" && r.claude[0].contains("ALREADY DONE: click") && r.claude[0].contains("please do it"));
 }
 #[test]
 fn limit_hands_over_or_explains() {
@@ -295,7 +308,7 @@ fn a_silent_model_is_replaced_and_unknown_switches_dropped() {
 #[test]
 fn apps_open_before_anyone_thinks() {
     let s = nvidia(vec![say(&[done("ok")])]);
-    let r = go(Setup { key: true, request: Some("Apri Spotify e metti i Queen"), ..Default::default() }, fast(&s));
+    let r = go(Setup { key: true, request: Some("Apri Spotify e abbassa la luminosità"), ..Default::default() }, fast(&s));
     assert!(r.did == ["open spotify"] && s.got.lock().unwrap()[0].1.to_string().contains("ALREADY DONE: opened spotify"));
 }
 #[test]
@@ -317,7 +330,7 @@ fn desk() -> Vec<Win> {
 #[test]
 fn a_song_is_skipped_once_without_a_brain() {
     let r = go(Setup { request: Some("NUBI, manda avanti la canzone da Spotify"), wins: desk(), ..Default::default() }, cfg());
-    assert!(r.did == ["media next spotify 1"] && r.end.unwrap() == ("Now playing X.".into(), true));
+    assert!(r.did == ["media next spotify 1"] && said(&r) == "Now playing X.");
 }
 #[test]
 fn a_model_that_insists_skips_only_once() {
@@ -332,10 +345,44 @@ fn a_model_that_insists_skips_only_once() {
     assert_eq!(r.did, ["click 40,70"]);
 }
 #[test]
+fn a_song_is_found_and_played_without_a_brain() {
+    let r = go(Setup { request: Some("riproduci siri di das supreme"), wins: desk(), ..Default::default() }, cfg());
+    assert_eq!(r.did, ["open Spotify", "key ctrl+k", "key ctrl+a", "type siri das supreme", "key enter"]);
+    let (t, ok) = r.end.unwrap();
+    assert!(ok && t.contains("Now playing «SIRI» by thasup"), "{t}");
+}
+#[test]
+fn a_song_that_never_starts_is_not_called_done() {
+    let s = nvidia(vec![say(&[done("Spotify didn't start it")])]);
+    let r = go(Setup { key: true, request: Some("riproduci qualcosa di sconosciuto su spotify"), wins: desk(), ..Default::default() }, fast(&s));
+    assert_eq!(r.did.iter().filter(|d| *d == "key enter").count(), 2);
+    assert!(s.got.lock().unwrap()[0].1.to_string().contains("nothing started playing"));
+}
+#[test]
+fn asking_for_songs() {
+    let m = |s: &str| route(s).filter(|a| a.keys == "song").map(|a| a.name);
+    for (s, q) in [("riproduci siri di tha supreme", "siri tha supreme"), ("Riproduci SIRI di DAS Supreme.", "siri das supreme"), ("apri spotify e metti i queen", "i queen"), ("metti blinding lights su spotify", "blinding lights"), ("fammi sentire una canzone di salmo", "una canzone salmo"),
+        ("cerca salmo su spotify", "salmo"), ("play despacito on spotify", "despacito"), ("puoi riprodurre 90min di salmo", "90min salmo"), ("nubi metti la canzone m12ano", "m12ano")] {
+        assert_eq!(m(s).as_deref(), Some(q), "{s}");
+    }
+    for s in ["metti il volume al 50", "metti in pausa", "riproduci il video", "riproduci la musica", "cerca lo-fi su youtube", "riproduci lofi su youtube", "metti i queen", "cerca un gatto", "riproduci siri e alza il volume", "metti a schermo intero"] {
+        assert_eq!(m(s), None, "{s}");
+    }
+    assert!(apps::sounds_like("siri das supreme", "SIRI (feat. Lazza)", "tha Supreme") && apps::sounds_like("siri das supreme", "SIRI", "thasup") && !apps::sounds_like("siri das supreme", "Innuendo", "Queen"));
+}
+#[test]
+fn a_slow_model_gets_competition() {
+    let s = nvidia(vec![Reply::Silence(9000), say(&[done("ok")])]);
+    *FIRST_WORD.lock().unwrap() = Duration::from_secs(14);
+    let t = Instant::now();
+    let r = go(Setup { key: true, ..Default::default() }, fast(&s));
+    assert!(r.end.unwrap().0 == "ok" && t.elapsed() < Duration::from_secs(6), "{:?}", t.elapsed());
+}
+#[test]
 fn done_then_all_over_again_ends_there() {
     let s = nvidia(vec![say(&[click(1), done("Created!")]), say(&[click(1), done("Created!")])]);
     let r = go(Setup { key: true, ..Default::default() }, fast(&s));
-    assert!(r.did.len() == 1 && r.end.unwrap() == ("Created!".into(), true));
+    assert!(r.did.len() == 1 && said(&r) == "Created!");
     assert!(s.got.lock().unwrap()[1].1.to_string().contains("nothing visible changed"));
 }
 #[test]
@@ -343,7 +390,7 @@ fn a_text_is_never_typed_twice_even_with_only_a_picture() {
     let t = || say(&[json!({"do": "type", "text": "milk"}), done("Written.")]);
     let s = nvidia(vec![t(), t()]);
     let r = go(Setup { key: true, els: Some(vec![]), ..Default::default() }, fast(&s));
-    assert!(r.did == ["type milk"] && r.end.unwrap() == ("Written.".into(), true));
+    assert!(r.did == ["type milk"] && said(&r) == "Written.");
 }
 #[test]
 fn three_times_means_three() {
@@ -353,7 +400,7 @@ fn three_times_means_three() {
 }
 #[test]
 fn works_in_the_app_the_request_names_on_any_screen() {
-    let r = go(Setup { request: Some("cerca i queen su spotify"), wins: desk(), ..claude(&[&[done("k")]]) }, cfg());
+    let r = go(Setup { request: Some("crea una playlist su spotify"), wins: desk(), ..claude(&[&[done("k")]]) }, cfg());
     assert!(r.claude[0].contains("The request names Spotify") && r.claude[0].contains("WINDOW \\\"Queen - Innuendo\\\" (Spotify.exe)"), "{}", r.claude[0]);
 }
 #[test]
@@ -397,7 +444,7 @@ fn many_ways_to_skip_a_song() {
         ("metti in pausa", "pause  1"), ("pausa", "pause  1"), ("metti in pausa spotify", "pause spotify 1"), ("ferma la musica", "pause  1"), ("metti la musica in pausa", "pause  1"), ("riprendi la musica", "play  1"), ("play", "play  1"), ("ricomincia la canzone", "restart  1")] {
         assert_eq!(m(s).as_deref(), Some(a), "{s}");
     }
-    for s in ["vai avanti", "manda avanti il video di 10 secondi", "salta", "metti i queen su spotify", "metti bohemian rhapsody", "cambia lo sfondo", "ferma il download", "manda avanti la mail a luca", "vai alla pagina successiva", "play despacito on spotify", "torna indietro", "stop"] {
+    for s in ["vai avanti", "manda avanti il video di 10 secondi", "salta", "metti bohemian rhapsody", "cambia lo sfondo", "ferma il download", "manda avanti la mail a luca", "vai alla pagina successiva", "torna indietro", "stop"] {
         assert_eq!(m(s), None, "{s}");
     }
     assert_eq!((times("clicca due volte su salva"), times("salta la canzone"), times("elimina tutte le righe"), times("press it 5 times")), (2, 1, 30, 5));
@@ -415,7 +462,7 @@ fn routing() {
     assert_eq!(o("open the calculator please").unwrap(), "calculator");
     assert_eq!(o("cerca lo-fi & jazz su youtube").unwrap(), "https://www.youtube.com/results?search_query=lo-fi+%26+jazz");
     assert_eq!(route("NUBI, scorri giù").unwrap().kind, Do::Scroll);
-    for s in ["apri spotify e metti i queen", "apri il file della tesi", "scrivi a Luca che arrivo", "cerca un gatto e apri il primo video su youtube"] {
+    for s in ["apri spotify e abbassa la luce", "apri il file della tesi", "scrivi a Luca che arrivo", "cerca un gatto e apri il primo video su youtube"] {
         assert!(route(s).is_none(), "{s}");
     }
     for (s, a) in [("apri spotify e metti i queen", Some("spotify")), ("Open Calculator and add 12 and 30", Some("calculator")), ("NUBI, apri il blocco note, scrivi ciao", Some("blocco note")), ("apri spotify", None), ("scrivi ciao e apri spotify", None)] {
@@ -488,14 +535,29 @@ fn finds_speech_in_a_noisy_room() {
     assert!(noise(60.0, 0.03).chunks_exact(BLOCK).filter(|x| b.feed(x).is_some()).count() <= 5); // a fan stops counting as speech
 }
 #[test]
+fn knows_what_to_expect() {
+    let mut w = Wake::default();
+    assert_eq!(w.hear(|| "Nubi apri spotify".into(), || "Nuvi, apri Spotify".into()), Some(Heard::Command("apri Spotify".into())));
+    assert_eq!(w.hear(|| "nubi apri".into(), || "Il cane dorme".into()), None);
+    assert!(about_music("riproduci Siri di das Supreme") && !about_music("apri Discord"));
+    assert!(hint(true, true).contains("tha Supreme") && hint(true, false).starts_with("NUBI"));
+}
+#[test]
 fn resamples_without_changing_the_pitch() {
     let mut r = Resampler::new(48_000);
     let mut out = vec![];
     let sine: Vec<f32> = (0..48_000).map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin()).collect();
     for c in sine.chunks(441) { r.feed(c, &mut out); }
-    assert!((out.len() as i32 - 16_000).abs() < 3);
+    assert!((out.len() as i32 - 16_000).abs() < 25);
     let crossings = out.windows(2).filter(|w| w[0] < 0.0 && w[1] >= 0.0).count();
     assert!((438..=441).contains(&crossings), "{crossings}");
+    // 11 kHz can't exist at 16 kHz: it must vanish, not come back as 5 kHz
+    let (mut r, mut out) = (Resampler::new(48_000), vec![]);
+    r.feed(&(0..48_000).map(|i| (i as f32 * 11_000.0 * std::f32::consts::TAU / 48_000.0).sin()).collect::<Vec<_>>(), &mut out);
+    assert!(level(&out[200..15_000]) < 0.01, "{}", level(&out[200..15_000]));
+    let (mut r, mut out) = (Resampler::new(44_100), vec![]);
+    r.feed(&(0..44_100).map(|i| (i as f32 * 6_000.0 * std::f32::consts::TAU / 44_100.0).sin()).collect::<Vec<_>>(), &mut out);
+    assert!(level(&out[200..15_000]) > 0.65, "{}", level(&out[200..15_000]));
 }
 
 #[test]

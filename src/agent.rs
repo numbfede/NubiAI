@@ -19,6 +19,7 @@ const USER_IDLE: Duration = Duration::from_millis(1200);
 pub static TRACE: Mutex<Vec<String>> = Mutex::new(vec![]);
 
 static PLAYER_BUTTON: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:avanti|indietro|successiv|precedent|prossim|riproduci|pausa|play|pause|next|previous|skip|salta|shuffle|repeat|ripeti)").unwrap());
+static BIG_PLAY: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:play|riproduci)\b").unwrap());
 static NEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:avanti|successiv|prossim|next|skip|salta)").unwrap());
 static PREVIOUS: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:indietro|precedent|previous)").unwrap());
 static PLAYER_APP: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)^(?:spotify|vlc|itunes|applemusic|tidal|deezer|foobar2000|wmplayer|microsoft\.media\.player|amazon music)\.exe$").unwrap());
@@ -72,6 +73,10 @@ pub trait Desktop {
     /// Controls a player without touching its window; returns what plays now.
     fn media(&mut self, _act: &str, _app: &str, _times: u32) -> Result<String, String> {
         Err("no player".into())
+    }
+    /// (title, artist, playing) of a player
+    fn song(&mut self, _app: &str) -> Option<(String, String, bool)> {
+        None
     }
 }
 
@@ -218,8 +223,9 @@ impl<D: Desktop> Agent<D> {
         self.desk.pin(0);
         let result = self.run(text);
         self.desk.pin(0);
+        let did = !self.tried.is_empty();
         let (answer, ok) = match result {
-            Ok(s) => (s, true),
+            Ok(s) => (if did { finished(&s) } else { s }, true),
             Err(Talk::Stopped) => (tr("Fermo.", "Stopped.").to_string(), true),
             Err(Talk::Stuck) => (tr("Non riesco ad andare avanti. Prova a dirmelo in un altro modo.", "I can't get any further. Try telling me another way.").to_string(), false),
             Err(Talk::Brain(e)) => {
@@ -229,7 +235,11 @@ impl<D: Desktop> Agent<D> {
                     return;
                 }
                 crate::log(&format!("brain: {e:?}"));
-                (shorten(&e.text(), 240), false)
+                let more = if matches!(e, BrainError::Down(_) | BrainError::Limit | BrainError::Account) && self.cfg.lock().unwrap().brain == "fast" && crate::brain::find_claude().is_some() {
+                    tr(" Se scegli Auto in Impostazioni, Cervello, subentra Claude.", " With Auto in Settings, Brain, Claude steps in.")
+                } else { "" };
+                let text = if let BrainError::Down(_) = e { tr("NVIDIA non risponde: riprova tra poco.", "NVIDIA isn't answering: try again in a moment.").to_string() } else { shorten(&e.text(), 240) };
+                (text + more, false)
             }
         };
         self.history.push((text.into(), answer.clone(), Instant::now()));
@@ -246,7 +256,7 @@ impl<D: Desktop> Agent<D> {
         if let Some(a) = router::route(text) {
             self.announce(&a, "");
             match self.perform(&a, None, &nobody, true) {
-                Ok(()) => return Ok(self.told.take().filter(|t| !t.is_empty()).unwrap_or_else(|| tr("Fatto!", "Done!").into())),
+                Ok(()) => return Ok(finished(&self.told.take().unwrap_or_default())),
                 Err(End::Stopped) => return Err(Talk::Stopped),
                 Err(End::Failed(w)) => quick = Some(w), // the quick way failed: let a model try
                 Err(_) => {}
@@ -334,7 +344,7 @@ impl<D: Desktop> Agent<D> {
         let shortcut = match a.keys.as_str() { "ctrl+right" => "media next", "ctrl+left" => "media previous", _ => "" };
         let player = media || (PLAYER_APP.is_match(proc) && (!shortcut.is_empty() || (a.kind == Do::Click && PLAYER_BUTTON.is_match(&a.name))));
         // the player's own buttons count as the same thing
-        let what = if media { format!("media {}", a.keys) } else if player && !shortcut.is_empty() { shortcut.into() } else if player && NEXT.is_match(&a.name) { "media next".into() } else if player && PREVIOUS.is_match(&a.name) { "media previous".into() } else {
+        let what = if media { format!("media {} {}", a.keys, a.name).trim_end().to_string() } else if player && !shortcut.is_empty() { shortcut.into() } else if player && NEXT.is_match(&a.name) { "media next".into() } else if player && PREVIOUS.is_match(&a.name) { "media previous".into() } else {
             format!("{} {}", log(a), self.screen.hwnd)
         };
         let Some((times, turn, print)) = self.tried.get(&what) else { return Ok(what) };
@@ -402,8 +412,16 @@ impl<D: Desktop> Agent<D> {
             let (mut buf, mut over, mut acted, mut steps) = (Lines::default(), false, false, 0);
             let mut sure = true; // every step confirmed itself
             let mut outcome: Option<Action> = None;
+            let asked = Instant::now();
             loop {
                 let piece = session.next(&self.stop).map_err(Talk::Brain)?;
+                if piece.as_ref().is_some_and(|p| p.is_empty()) {
+                    // say what is going on instead of leaving the last step on show
+                    if asked.elapsed() > Duration::from_secs(4) {
+                        self.ui.state(&format!("{} ({} s)", tr("NVIDIA è lenta, aspetto", "NVIDIA is slow, waiting"), asked.elapsed().as_secs()), false);
+                    }
+                    continue;
+                }
                 let last = piece.is_none();
                 let lines = match &piece { Some(p) => buf.feed(p), None => buf.flush().into_iter().collect() };
                 for line in lines {
@@ -467,7 +485,7 @@ impl<D: Desktop> Agent<D> {
                         },
                     }
                 }
-                if last {
+                if last || (over && session.cut()) {
                     break;
                 }
             }
@@ -480,7 +498,11 @@ impl<D: Desktop> Agent<D> {
                     }
                     // Said "done" before seeing the result: believe it only if the screen agrees.
                     self.sleep(350).map_err(stopped)?;
-                    if self.desk.snapshot().shows(&text) {
+                    let failed = notes.iter().any(|n| n.starts_with("STEP FAILED"));
+                    self.follow();
+                    let now = self.desk.snapshot();
+                    // every extra round costs seconds: a screen that changed after the steps is proof enough
+                    if now.shows(&text) || (!failed && !now.since(&self.screen).is_empty()) {
                         return Ok(text);
                     }
                     notes.push("You said done right after acting. Check below: if it worked, say done again and do nothing else.".into());
@@ -514,6 +536,7 @@ impl<D: Desktop> Agent<D> {
             Do::Key => format!("{} {}", tr("Premo", "Pressing"), a.keys),
             Do::Scroll => tr("Scorro", "Scrolling").into(),
             Do::Focus => format!("{} {name}", tr("Vado su", "Switching to")),
+            Do::Media if a.keys == "song" => format!("{} «{}»", tr("Cerco", "Looking for"), shorten(&a.name, 32)),
             Do::Media => media_name(&a.keys).into(),
             Do::Say => shorten(&a.text, 60),
             _ => return,
@@ -629,6 +652,76 @@ impl<D: Desktop> Agent<D> {
         Ok(())
     }
 
+    /// Spotify's own quick search: Ctrl+K, the words, Enter. Then the player itself says whether it worked.
+    fn play_song(&mut self, what: &str) -> Result<(), End> {
+        const APP: &str = "Spotify";
+        let was = self.desk.song(APP);
+        if let Some((title, artist, true)) = &was {
+            if apps::sounds_like(what, title, artist) {
+                self.told = Some(format!("{} «{title}» {} {artist}.", tr("Sta già suonando", "Already playing"), tr("di", "by")));
+                return Ok(());
+            }
+        }
+        let open = self.desk.windows();
+        let running = apps::window(APP, &open, false).is_some();
+        self.perform(&Action::open(APP), None, &Place::default(), true)?;
+        self.sleep(if running { 250 } else { 4500 })?; // a fresh Spotify needs a moment before it listens
+        let all = self.desk.windows();
+        let Some(w) = apps::window(APP, &all, false).map(|i| all[i].hwnd) else {
+            return Err(End::Failed("Spotify didn't open".into()));
+        };
+        self.desk.pin(w);
+        self.wait_for_user()?;
+        if !self.desk.activate(w) {
+            return Err(End::Failed("couldn't bring Spotify to the front".into()));
+        }
+        self.announce(&Action::song(what), "");
+        self.desk.key("ctrl+k", 1)?;
+        self.sleep(600)?;
+        self.desk.key("ctrl+a", 1)?;
+        self.desk.type_text(what, false, &self.stop)?;
+        self.sleep(1500)?; // the results come from the internet
+        let mut now = was.clone();
+        for wait in [4000, 3000] {
+            self.desk.key("enter", 1)?;
+            let start = Instant::now();
+            while start.elapsed() < Duration::from_millis(wait) {
+                self.sleep(150)?;
+                now = self.desk.song(APP);
+                let other = |a: &Option<(String, String, bool)>| a.as_ref().map(|x| (x.0.clone(), x.1.clone()));
+                let new = now.as_ref().is_some_and(|n| n.2 && !n.0.is_empty()) && (other(&now) != other(&was) || was.as_ref().is_some_and(|w| !w.2));
+                if new {
+                    let (title, artist, _) = now.unwrap_or_default();
+                    let intro = if apps::sounds_like(what, &title, &artist) { tr("Ora suona", "Now playing") } else { tr("Non sono sicuro che sia quella: ora suona", "Not sure it's the one: now playing") };
+                    self.told = Some(format!("{intro} «{}» {} {}.", shorten(&title, 60), tr("di", "by"), shorten(&artist, 40)));
+                    trace(format!("song: found {}", if apps::sounds_like(what, &title, &artist) { "a match" } else { "something else" }));
+                    return Ok(());
+                }
+            }
+        }
+        // an artist or a playlist: its page is open now, with one big button
+        self.screen = self.desk.snapshot();
+        let button = self.screen.elements.iter().filter(|e| e.role == "Button" && BIG_PLAY.is_match(&e.name)).min_by_key(|e| e.rect.1).cloned();
+        if let Some(b) = button {
+            trace("song: pressing the page's play button".into());
+            let at = self.target(&Action::new(Do::Click), Some(&b))?;
+            self.fly(at, "", Some(&b))?;
+            self.press(at, false, false)?;
+            for _ in 0..20 {
+                self.sleep(150)?;
+                now = self.desk.song(APP);
+                if let Some((title, artist, true)) = &now {
+                    if now != was {
+                        self.told = Some(format!("{} «{}» {} {}.", tr("Ora suona", "Now playing"), shorten(title, 60), tr("di", "by"), shorten(artist, 40)));
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        trace(format!("song: nothing started, {} items readable, player {}", self.screen.elements.len(), if now.is_some() { "found" } else { "missing" }));
+        Err(End::Failed(format!("Spotify is open on what it found for {what:?}, but nothing started playing")))
+    }
+
     fn perform(&mut self, a: &Action, el: Option<&Element>, p: &Place, trusted: bool) -> Result<(), End> {
         // players and volume need neither the mouse nor the front window
         let hands_off = a.kind == Do::Media || (a.kind == Do::Key && global(&a.keys));
@@ -696,6 +789,7 @@ impl<D: Desktop> Agent<D> {
                 self.before = self.desk.in_front().0;
                 self.seen = self.desk.cursor();
             }
+            Do::Media if a.keys == "song" => self.play_song(&a.name)?,
             Do::Media => self.told = Some(self.desk.media(&a.keys, &a.text, a.amount)?),
             Do::Focus => {
                 self.desk.focus(&a.text)?;
@@ -706,6 +800,16 @@ impl<D: Desktop> Agent<D> {
         }
         Ok(())
     }
+}
+
+/// Something was done, so the last word says so.
+fn finished(text: &str) -> String {
+    static AGAIN: AtomicBool = AtomicBool::new(false);
+    let t = text.trim();
+    let low = t.to_lowercase();
+    let hello = if AGAIN.fetch_xor(true, Ordering::Relaxed) { tr("Ecco fatto!", "All done!") } else { tr("Fatto!", "Done!") };
+    // it already says so, or it says that something went wrong
+    if ["fatt", "ecco", "done", "all done", "finit", "non ", "sta già", "already", "i can't", "i couldn't"].iter().any(|s| low.starts_with(s)) { t.into() } else { format!("{hello} {t}").trim_end().into() }
 }
 
 fn trace(s: String) {
@@ -722,6 +826,7 @@ fn global(keys: &str) -> bool {
 
 fn media_name(act: &str) -> &'static str {
     match act {
+        "song" => tr("Faccio partire la canzone", "Playing the song"),
         "next" => tr("Vado avanti", "Skipping ahead"),
         "previous" => tr("Torno indietro", "Going back"),
         "pause" => tr("Metto in pausa", "Pausing"),
@@ -732,7 +837,7 @@ fn media_name(act: &str) -> &'static str {
 
 fn log(a: &Action) -> String {
     if a.kind == Do::Media {
-        return format!("media {} {}", a.keys, a.text).trim_end().to_string();
+        return format!("media {} {} {}", a.keys, a.name, a.text).split_whitespace().collect::<Vec<_>>().join(" ");
     }
     let what = [&a.name, &a.text, &a.keys].into_iter().find(|s| !s.is_empty()).cloned().unwrap_or_else(|| format!("{:?}", a.at));
     format!("{:?} {:?}", a.kind, shorten(&what, 80)).to_lowercase()
