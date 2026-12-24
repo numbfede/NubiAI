@@ -540,7 +540,7 @@ fn mends_what_the_speech_model_bends() {
     for (a, b) in [("Mettila canzone blinding lights di The Weeknd", "metti la canzone blinding lights di The Weeknd"), ("Metilla canzone x", "metti la canzone x"), ("mette in pausa la musica", "metti in pausa la musica"), ("metta in pausa la musica.", "metti in pausa la musica."), ("metin pausa la musica", "metti in pausa la musica"),
         ("api il blocco notte e scrivi latte", "apri il blocco note e scrivi latte"), ("riproduce siri di tha Supreme", "riproduci siri di tha Supreme"), ("riproducisire di tha Supreme", "riproduci sire di tha Supreme"), ("apri discord scrivia Marco", "apri discord scrivi a Marco"),
         ("apri Spotify", "apri Spotify"), ("riproduci Siri di tha Supreme", "riproduci Siri di tha Supreme"), ("metti la sveglia", "metti la sveglia"),
-        ("ti produci siri di tassupri", "riproduci siri di tassupri"), ("Prassima canzone.", "prossima canzone."), ("app Spotify Meti Queen", "apri Spotify Meti Queen"), ("apri Spotify, meti i Queen", "apri Spotify, metti i Queen"),
+        ("ti produci siri di tassupri", "riproduci siri di tassupri"), ("i producissili di Tassuprim", "riproduci ssili di Tassuprim"), ("le produci 90 di Salmo", "riproduci 90 di Salmo"), ("asce il volume.", "alza il volume."), ("riproduci il video", "riproduci il video"), ("Prassima canzone.", "prossima canzone."), ("app Spotify Meti Queen", "apri Spotify Meti Queen"), ("apri Spotify, meti i Queen", "apri Spotify, metti i Queen"),
         ("salva il file", "salva il file"), ("carica la pagina", "carica la pagina"), ("scrivi a Luca e porta il pane", "scrivi a Luca e porta il pane"), ("open Discord", "open Discord"), ("che ore sono", "che ore sono")] {
         assert_eq!(tidy(a), b);
     }

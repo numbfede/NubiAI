@@ -177,7 +177,7 @@ pub static HINTS: std::sync::Mutex<(Vec<String>, Vec<String>)> = std::sync::Mute
 
 /// A request about music deserves a second listen with artists in mind.
 pub fn about_music(s: &str) -> bool {
-    static M: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:riprodu\w*|suona\w*|ascolta\w*|sentire|canzon\w*|brano|album|playlist|spotif\w*|spotyf\w*|play|song|music\w*)\b").unwrap());
+    static M: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)\b(?:\w{0,3}produ\w*|suona\w*|ascolta\w*|sentire|canzon\w*|brano|album|playlist|spotif\w*|spotyf\w*|play|song|music\w*)\b").unwrap());
     M.is_match(s)
 }
 
@@ -194,7 +194,7 @@ pub fn hint(italian: bool, music: bool) -> String {
     }
     let apps = join(&h.0, 10);
     let apps = if apps.is_empty() { "Spotify, Discord, YouTube, WhatsApp".into() } else { apps };
-    if italian { format!("NUBI, apri Spotify. NUBI, metti in pausa la musica. App: {apps}.") } else { format!("NUBI, open Spotify. NUBI, pause the music. Apps: {apps}.") }
+    if italian { format!("NUBI, apri Spotify. NUBI, riproduci una canzone. NUBI, alza il volume. NUBI, metti in pausa. App: {apps}.") } else { format!("NUBI, open Spotify. NUBI, play a song. NUBI, turn the volume up. NUBI, pause. Apps: {apps}.") }
 }
 
 /// Two listens of the same request: the plain one is better at titles, the one with artists in mind at artists.
@@ -232,7 +232,7 @@ pub fn once(s: &str) -> String {
 pub fn tidy(s: &str) -> String {
     static R: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
         [(r"(?i)^met+il+a (canzone|musica|traccia)\b", "metti la $1"), (r"(?i)^met+(?:i|e|a|in|i in|e in|a in) pau[sz]a\b", "metti in pausa"), (r"(?i)^(?:api|apr[eo]|avri|abri|atri|atre) (il|la|lo|i|le|l'|\p{Lu})", "apri $1"),
-            (r"(?i)^(?:(?:ti|li|di|gli|e|i|ri) ?|r?i)produc(?:e|i|ci|ce) ", "riproduci "), (r"(?i)^app? (\p{Lu})", "apri $1"), (r"(?i)^riproduc[ie](\p{L}{3,}) ", "riproduci $1 "), (r"(?i)\bscrivia ", "scrivi a "), (r"(?i)\bscrive a ", "scrivi a "), (r"(?i)\bblocco ?not+e\b", "blocco note"),
+            (r"(?i)^(?:\p{L}{1,3} ?)?produc[ie]{1,2} ", "riproduci "), (r"(?i)^(?:\p{L}{1,3} ?)?produc[ie](\p{L}{3,}) ", "riproduci $1 "), (r"(?i)^(?:al[sz]a|al[sz]o|as[cs][ea]|a?r?azza) il volume\b", "alza il volume"), (r"(?i)\bcanzone di primo\b", "canzone di prima"), (r"(?i)^app? (\p{Lu})", "apri $1"), (r"(?i)^riproduc[ie](\p{L}{3,}) ", "riproduci $1 "), (r"(?i)\bscrivia ", "scrivi a "), (r"(?i)\bscrive a ", "scrivi a "), (r"(?i)\bblocco ?not+e\b", "blocco note"),
             (r"(?i)^manda(?:r| a)?vanti\b", "manda avanti"), (r"(?i)\bspot+[iy]f[iy]\b", "Spotify")]
             .map(|(a, b)| (Regex::new(a).unwrap(), b)).into()
     });
