@@ -1020,6 +1020,10 @@ pub fn run() -> windows::core::Result<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     std::panic::set_hook(Box::new(|p| log(&format!("panic: {p}"))));
+    if let Some(i) = std::env::args().position(|a| a == "--check") {
+        check(&std::env::args().skip(i + 1).collect::<Vec<_>>().join(" "));
+        return Ok(());
+    }
     let config = Config::load();
     let lang = if config.language == "auto" { system_language() } else { config.language.clone() };
     set_italian(lang == "it");
@@ -1087,6 +1091,39 @@ pub fn run() -> windows::core::Result<()> {
         log(&format!("stopped: {e}"));
     }
     r
+}
+
+/// `NUBI.exe --check scrivi nel blocco note`: finds the app, types a word in it, and writes what it saw to check.txt.
+/// Runs on a real Windows before every release.
+fn check(request: &str) {
+    use crate::agent::Desktop;
+    let mut out = vec![];
+    match WindowsDesktop::new() {
+        Err(e) => out.push(format!("FAIL {e}")),
+        Ok(mut d) => {
+            let all = d.windows();
+            out.extend(all.iter().map(|w| format!("window: {} [{}]", w.line(), w.proc)));
+            match crate::apps::named(request, &all) {
+                None => out.push("named: none".into()),
+                Some(i) => {
+                    let w = all[i].hwnd;
+                    d.pin(w);
+                    out.push(format!("named: {}, in front: {}", all[i].line(), d.activate(w) && d.in_front().0 == w));
+                    let before = d.snapshot();
+                    out.push(format!("items: {}", before.elements.len()));
+                    let typed = d.type_text("ciao", false, &Stop::default());
+                    std::thread::sleep(Duration::from_millis(600));
+                    let after = d.snapshot();
+                    out.push(format!("typed: {typed:?}, since: {}", after.since(&before)));
+                    let (x, y) = (40, 40);
+                    d.move_to(x, y);
+                    out.push(format!("mouse: {}", d.cursor() == (x, y)));
+                }
+            }
+            out.push(format!("player: {:?}", d.media("next", "Spotify", 1)));
+        }
+    }
+    let _ = std::fs::write(crate::config::data_dir().join("check.txt"), out.join("\n"));
 }
 
 /// For screenshots: start in a given state.

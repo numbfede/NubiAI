@@ -24,12 +24,38 @@ jobs:
       - run: bash scripts/build-windows.sh
       - uses: actions/upload-artifact@v4
         with: { name: NUBI, path: target/x86_64-pc-windows-gnu/release/NUBI.exe }
+  windows:
+    needs: build
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: NUBI }
+      - name: Start it on a real Windows
+        shell: pwsh
+        run: |
+          $dir = "$env:APPDATA\NUBI"
+          Start-Process notepad; Start-Sleep 4
+          Start-Process .\NUBI.exe -ArgumentList "--check scrivi una parola in notepad" -Wait
+          Get-Content "$dir\check.txt"
+          $p = Start-Process .\NUBI.exe -PassThru; Start-Sleep 12
+          Get-Content "$dir\nubi.log"
+          if ($p.HasExited) { throw "NUBI closed by itself" }
+          if (-not (Select-String -Path "$dir\nubi.log" -Pattern "start \d" -Quiet)) { throw "NUBI didn't start" }
+          if (Select-String -Path "$dir\nubi.log" -Pattern "panic" -Quiet) { throw "NUBI crashed" }
+          Stop-Process $p
+  release:
+    needs: windows
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: NUBI }
       - name: Release
-        if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           # the notes are the first section of the changelog; NUBI shows their first line
           awk '/^## /{n++; next} n==1' CHANGELOG.md | sed '/./,$!d' > notes.md
           V=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
           # refuses if this version is out already
-          gh release create "v$V" target/x86_64-pc-windows-gnu/release/NUBI.exe --title "NUBI $V" --notes-file notes.md --target "$GITHUB_SHA"
+          gh release create "v$V" NUBI.exe --title "NUBI $V" --notes-file notes.md --target "$GITHUB_SHA"
