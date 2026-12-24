@@ -7,6 +7,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y mingw-w64 cmake clang ffmpeg
+        timeout-minutes: 5
       - run: rustup update stable && rustup default stable && rustup target add x86_64-pc-windows-gnu
       - run: bash scripts/build-windows.sh
       - name: Voices
@@ -14,8 +15,8 @@ jobs:
           pip install -q piper-tts && python -m piper.download_voices it_IT-paola-medium it_IT-riccardo-x_low
           mkdir wav; n=0
           while read -r t; do n=$((n+1)); for v in it_IT-paola-medium it_IT-riccardo-x_low; do
-            python -m piper -m $v -f tmp.wav -- "$t"
-            ffmpeg -loglevel error -y -i tmp.wav -f lavfi -i "anoisesrc=a=0.006:c=pink" -filter_complex "[0]volume=0.5[a];[a][1]amix=inputs=2:duration=first:normalize=0,aresample=16000" -ac 1 -c:a pcm_s16le -map_metadata -1 -fflags +bitexact -flags:a +bitexact wav/$n-${v:6:1}.wav; done; done <<'T'
+            python -m piper -m $v -f tmp.wav -- "$t" < /dev/null
+            ffmpeg -nostdin -loglevel error -y -i tmp.wav -f lavfi -i "anoisesrc=a=0.006:c=pink" -filter_complex "[0]volume=0.5[a];[a][1]amix=inputs=2:duration=first:normalize=0,aresample=16000" -ac 1 -c:a pcm_s16le -map_metadata -1 -fflags +bitexact -flags:a +bitexact wav/$n-${v:6:1}.wav; done; done <<'T'
           Nubi, riproduci Siri di tha Suprim
           Nubi, manda avanti la canzone da Spotifai
           Nubi, apri Discord e scrivi a Marco che arrivo tra dieci minuti
