@@ -1021,6 +1021,9 @@ pub fn run() -> windows::core::Result<()> {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
     std::panic::set_hook(Box::new(|p| log(&format!("panic: {p}"))));
+    let config = Config::load();
+    let lang = if config.language == "auto" { system_language() } else { config.language.clone() };
+    set_italian(lang == "it");
     if let Some(i) = std::env::args().position(|a| a == "--look") {
         use crate::agent::Desktop;
         let app = std::env::args().skip(i + 1).collect::<Vec<_>>().join(" ");
@@ -1039,9 +1042,6 @@ pub fn run() -> windows::core::Result<()> {
         check(&std::env::args().skip(i + 1).collect::<Vec<_>>().join(" "));
         return Ok(());
     }
-    let config = Config::load();
-    let lang = if config.language == "auto" { system_language() } else { config.language.clone() };
-    set_italian(lang == "it");
     register(CLASS, Some(wndproc));
     register("NubiHub", Some(wndproc));
     let hub = super::window::create("NubiHub", WINDOW_EX_STYLE(0))?;

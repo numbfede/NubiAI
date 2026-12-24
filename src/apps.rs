@@ -137,7 +137,7 @@ pub fn mentioned(request: &str, installed: &[String]) -> Option<usize> {
 
 /// Whether a song is the one asked for, give or take what a microphone makes of it ("das supreme", "thasup").
 pub fn sounds_like(want: &str, title: &str, artist: &str) -> bool {
-    let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 || w.chars().all(|c| c.is_ascii_digit())).filter(|w| !["the", "una", "del", "dei", "feat", "con"].contains(w)).map(String::from).collect::<Vec<_>>();
+    let words = |s: &str| s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| w.chars().count() > 2 || (!w.is_empty() && w.chars().all(|c| c.is_ascii_digit()))).filter(|w| !["the", "una", "del", "dei", "feat", "con"].contains(w)).map(String::from).collect::<Vec<_>>();
     let have = words(&format!("{title} {artist}"));
     let want = words(want);
     let near = |a: &String| have.iter().any(|b| a == b || (a.chars().count() > 3 && (distance(a, b) <= a.chars().count() / 4 || b.contains(a.as_str()) || (b.chars().count() > 3 && a.contains(b.as_str())))));

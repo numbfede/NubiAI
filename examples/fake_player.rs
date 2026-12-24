@@ -1,5 +1,6 @@
 //! A pretend Spotify for tests on a real Windows: real media controls, a Ctrl+K search that needs a moment, and a log.
 //! Rename it to Spotify.exe. It writes what happens to %TEMP%\player.txt.
+#![cfg_attr(windows, windows_subsystem = "windows")]
 #[cfg(not(windows))]
 fn main() {}
 

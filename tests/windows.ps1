@@ -36,6 +36,13 @@ Ask "riprendi la musica"
 Must "plays again" ($did -match "PLAYING" -and $said -match "OK")
 Ask "riproduci una cosa introvabile su spotify"
 Must "doesn't claim a song that never started" ($said -match "OK Non ho trovato" -and $did -notmatch "PLAYING")
+# out of sight, with Notepad in front
+Add-Type -Name W -Namespace U -MemberDefinition '[DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr h, int c); [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr h);'
+$player.Refresh(); [U.W]::ShowWindow($player.MainWindowHandle, 6) | Out-Null; Start-Sleep 1
+Ask "salta questa canzone su spotify"
+Must "skips with Spotify minimized, and leaves it there" (([regex]::Matches($did, "PLAYING")).Count -eq 1 -and [U.W]::IsIconic($player.MainWindowHandle))
+Ask "apri spotify e metti siri di tha supreme"
+Must "finds a song with Spotify minimized" ($did -match "PLAYING SIRI" -and $said -match "OK (Ecco f|F)atto! Ora suona .*SIRI")
 Ask "scrivi latte nel blocco note"
 Must "a silent model and an answer without an end cost little time" ($took -lt 12)
 Must "says it is done" ($said -match "OK (Ecco f|F)atto! Ho scritto latte")
@@ -43,7 +50,13 @@ Start-Process $nubi -ArgumentList "--look notepad" -Wait
 $note = (Get-Content "$dir\look.txt" -Encoding utf8) -join "`n"
 Must "wrote it once, in Notepad" ($note -match '"latte"' -and $note -notmatch "lattelatte" -and $did -notmatch "stray")
 if ($bad) { $note }
+# closed: NUBI has to start it, wait for it, and only then search
+Stop-Process $player; Start-Sleep 1
+$lnk = (New-Object -ComObject WScript.Shell).CreateShortcut("$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Spotify.lnk")
+$lnk.TargetPath = "$env:TEMP\sp\Spotify.exe"; $lnk.Save(); Start-Sleep 6
+Ask "fammi sentire siri di tha supreme su spotify"
+Must "starts Spotify and plays the song" ($did -match "PLAYING SIRI" -and $said -match "OK (Ecco f|F)atto! Ora suona .*SIRI")
 "`n--- nubi.log"; Get-Content "$dir\nubi.log" -ErrorAction SilentlyContinue; "--- requests"; Get-Content "$env:TEMP\nv.txt"
-Stop-Process $player -ErrorAction SilentlyContinue
+Get-Process Spotify -ErrorAction SilentlyContinue | Stop-Process
 Remove-Item "$dir\config.json"; Remove-Item Env:NVIDIA_API_KEY
 if ($bad) { throw "$bad checks failed" }

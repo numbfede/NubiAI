@@ -368,7 +368,7 @@ fn asking_for_songs() {
     for s in ["metti il volume al 50", "metti in pausa", "riproduci il video", "riproduci la musica", "cerca lo-fi su youtube", "riproduci lofi su youtube", "metti i queen", "cerca un gatto", "riproduci siri e alza il volume", "metti a schermo intero"] {
         assert_eq!(m(s), None, "{s}");
     }
-    assert!(apps::sounds_like("siri das supreme", "SIRI (feat. Lazza)", "tha Supreme") && apps::sounds_like("siri das supreme", "SIRI", "thasup") && !apps::sounds_like("siri das supreme", "Innuendo", "Queen"));
+    assert!(apps::sounds_like("siri das supreme", "SIRI (feat. Lazza)", "tha Supreme") && apps::sounds_like("siri das supreme", "SIRI", "thasup") && apps::sounds_like("siri das supreme", "SIRI (feat. Lazza)", "thasup") && !apps::sounds_like("siri das supreme", "Innuendo", "Queen"));
 }
 #[test]
 fn a_slow_model_gets_competition() {
