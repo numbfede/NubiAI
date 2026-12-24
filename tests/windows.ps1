@@ -13,9 +13,11 @@ $player = Start-Process "$env:TEMP\sp\Spotify.exe" -PassThru
 Start-Process notepad
 Start-Sleep 5
 
+# (Start-Process -Wait would also wait for whatever NUBI opens)
+function Run($what) { $p = Start-Process $nubi -ArgumentList $what -PassThru; if (-not $p.WaitForExit(90000)) { $p.Kill(); "TOO SLOW: $what" } }
 function Ask($text) {
   Clear-Content $log -ErrorAction SilentlyContinue; Remove-Item "$dir\ask.txt" -ErrorAction SilentlyContinue
-  $t = Measure-Command { Start-Process $nubi -ArgumentList "--ask $text" -Wait }
+  $t = Measure-Command { Run "--ask $text" | Out-Host }
   $script:took = $t.TotalSeconds
   $script:said = if (Test-Path "$dir\ask.txt") { (Get-Content "$dir\ask.txt" -Encoding utf8) -join "`n" } else { "" }
   $script:did = if (Test-Path $log) { (Get-Content $log -Encoding utf8) -join "`n" } else { "" }
@@ -46,7 +48,7 @@ Must "finds a song with Spotify minimized" ($did -match "PLAYING SIRI" -and $sai
 Ask "scrivi latte nel blocco note"
 Must "a silent model and an answer without an end cost little time" ($took -lt 12)
 Must "says it is done" ($said -match "OK (Ecco f|F)atto! Ho scritto latte")
-Start-Process $nubi -ArgumentList "--look notepad" -Wait
+Run "--look notepad"
 $note = (Get-Content "$dir\look.txt" -Encoding utf8) -join "`n"
 Must "wrote it once, in Notepad" ($note -match '"latte"' -and $note -notmatch "lattelatte" -and $did -notmatch "stray")
 if ($bad) { $note }
