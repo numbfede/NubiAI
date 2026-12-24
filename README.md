@@ -76,7 +76,8 @@ NUBI looks for a new version on this repository's releases when it starts and ev
 you aren't using it. The download has to match the checksum GitHub publishes. If the new version doesn't start, the old
 one comes back. You can turn this off in **Look → Automatic updates**, or check by hand from the right-click menu.
 
-To publish one: raise `version` in `Cargo.toml`, add a section to `CHANGELOG.md`, then `git tag v0.4.1 && git push --tags`.
+To publish one: raise `version` in `Cargo.toml`, add a section to `CHANGELOG.md`, push, then
+**Actions → build → Run workflow**.
 
 ## Something doesn't work?
 

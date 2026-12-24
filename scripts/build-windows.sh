@@ -13,9 +13,11 @@ export CARGO_TARGET_X86_64_PC_WINDOWS_GNU_RUSTFLAGS="-L native=$OUT/static -C ta
 export GGML_NATIVE=OFF GGML_AVX=ON GGML_AVX2=ON GGML_FMA=ON GGML_F16C=ON
 [ -n "$BUILD_STD" ] && EXTRA="-Zbuild-std=std,panic_abort,panic_unwind" && export RUSTC_BOOTSTRAP=1
 build() { cargo build --release --target $T $EXTRA "$@"; }
-if ! build "$@" 2>/tmp/nubi-build.log; then
+LOG=$(mktemp)
+if ! build "$@" 2>"$LOG"; then
   # ggml names its libraries without "lib" on Windows, and MinGW's linker wants it
-  for f in $OUT/$T/release/build/whisper-rs-sys-*/out/lib/ggml*.a; do cp "$f" "$(dirname "$f")/../lib$(basename "$f")"; done 2>/dev/null
+  ls $OUT/$T/release/build/whisper-rs-sys-*/out/lib/ggml*.a >/dev/null 2>&1 || { tail -60 "$LOG"; exit 1; }
+  for f in $OUT/$T/release/build/whisper-rs-sys-*/out/lib/ggml*.a; do cp "$f" "$(dirname "$f")/../lib$(basename "$f")"; done
   build "$@"
 fi
 ls -la $OUT/$T/release/*.exe
