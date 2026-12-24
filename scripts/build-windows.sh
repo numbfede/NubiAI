@@ -17,10 +17,12 @@ LOG=$(mktemp)
 if ! build "$@" 2>"$LOG"; then
   # ggml names its libraries without "lib" on Windows, and MinGW's linker wants it
   FOUND=
-  for o in $OUT/$T/release/build/whisper-rs-sys-*/out; do
-    for f in $(find "$o" -name 'ggml*.a'); do mkdir -p "$o/lib"; cp "$f" "$o/lib/lib$(basename "$f")"; FOUND=1; done
-  done
-  [ -n "$FOUND" ] || { tail -60 "$LOG"; find $OUT/$T/release/build/whisper-rs-sys-*/ -name '*.a' -o -name '*.lib'; exit 1; }
+  # (cargo has changed the layout of its build folder before, so only the part after "out" is taken for granted)
+  while read -r f; do
+    o=${f%/out/*}/out; mkdir -p "$o/lib"
+    cp "$f" "$o/lib$(basename "$f")"; cp "$f" "$o/lib/lib$(basename "$f")"; FOUND=1
+  done < <(find "$OUT/$T/release" -path '*/out/*' -name 'ggml*.a')
+  [ -n "$FOUND" ] || { tail -60 "$LOG"; exit 1; }
   build "$@"
 fi
 ls -la $OUT/$T/release/*.exe
