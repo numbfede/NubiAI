@@ -43,6 +43,30 @@ static MEDIA: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| {
     ]
 });
 
+// "riproduci siri di tha supreme", "apri spotify e metti i queen", "play despacito on spotify"
+static SONG: LazyLock<Regex> = LazyLock::new(|| re(concat!(r"^(?:(?:apri|avvia|open) (?P<open>spotify),?(?: (?:e|ed|and|poi|then))? )?",
+    r"(?P<verb>riproduci|riprodurre|riproducimi|suona|suonami|suonare|ascoltiamo|fammi (?:sentire|ascoltare)|farmi (?:sentire|ascoltare)|voglio (?:sentire|ascoltare)|fai partire|metti su|metti|mettimi|mettere|cerca|cercami|play|put on|search(?: for)?)",
+    r"(?: su spotify)? (?P<thing>(?:la canzone|il brano|il pezzo|la traccia|l'album|la playlist|the song|the album|the playlist) )?(?P<what>.+?)(?P<app> (?:su|da|in|con|on|in|from) spotify)?$")));
+static NOT_A_SONG: LazyLock<Regex> = LazyLock::new(|| re(r"^(?:(?:la |il |un po' di |un po di |della |some )?(?:musica|music|video|film|audio|canzone|brano|qualcosa|something)|l'ultim.*|quest[ao]\b.*|quell[ao]\b.*|in pausa.*|a tutto.*|a schermo.*|it|this|that)$|(?: (?:e|poi|and|then) (?:apri|clicca|metti|scrivi|alza|abbassa|open|click|play|write|turn)\b)|(?:^| )(?:su|on|in) (?:youtube|netflix|twitch|vlc|prime|disney|itunes|apple music|tidal|deezer|soundcloud|chrome|edge|firefox)\b"));
+
+fn song(s: &str) -> Option<Action> {
+    let s = ASIDE.replace(s, "").into_owned();
+    let c = SONG.captures(&s)?;
+    let spotify = c.name("open").is_some() || c.name("app").is_some() || s.contains(" su spotify ");
+    let verb = &c["verb"];
+    // "metti" and "cerca" can be about anything
+    if !spotify && (verb.starts_with("cerca") || verb.starts_with("search") || (verb.starts_with("met") && c.name("thing").is_none())) {
+        return None;
+    }
+    let what = c["what"].trim();
+    if NOT_A_SONG.is_match(what) || what.chars().count() < 2 {
+        return None;
+    }
+    // "di" between title and artist only confuses the search
+    let q = [" di ", " dei ", " degli ", " delle ", " by "].iter().filter_map(|d| what.rfind(d).map(|i| (i, d.len()))).max().map_or(what.to_string(), |(i, n)| format!("{} {}", &what[..i], &what[i + n..]));
+    Some(Action::song(&q))
+}
+
 fn number(s: &str) -> Option<u32> {
     let words = ["", "un", "due", "tre", "quattro", "cinque", "sei", "sette", "otto", "nove", "dieci"];
     let english = ["", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"];
@@ -105,6 +129,9 @@ pub fn route(text: &str) -> Option<Action> {
         return Some(a.clone());
     }
     if let Some(a) = media(&s) {
+        return Some(a);
+    }
+    if let Some(a) = song(&s) {
         return Some(a);
     }
     if let Some(m) = SEARCH.captures(&s) {

@@ -50,6 +50,10 @@ impl Action {
     pub fn media(act: &str, app: &str, times: u32) -> Self {
         Action { keys: act.into(), text: app.into(), amount: times, ..Action::new(Do::Media) }
     }
+    /// Finds something on Spotify and plays it.
+    pub fn song(what: &str) -> Self {
+        Action { name: what.into(), ..Action::media("song", "Spotify", 1) }
+    }
     pub fn changes(&self) -> bool {
         matches!(self.kind, Do::Click | Do::Type | Do::Key | Do::Open | Do::Media)
     }
@@ -94,7 +98,11 @@ pub fn parse(line: &str) -> Result<Option<Action>, String> {
         return Ok(Some(Action::media(media, "", 1)));
     }
     if kind == Do::Media {
-        let act = match s("act").to_lowercase().as_str() { "next" | "skip" => "next", "previous" | "prev" | "back" => "previous", "play" | "resume" => "play", "pause" | "stop" => "pause",
+        let act = match s("act").to_lowercase().as_str() { "song" | "search" => {
+                let q = [s("song"), s("query"), s("text")].into_iter().find(|q| !q.is_empty()).ok_or("song needs \"song\": what to play")?;
+                return Ok(Some(Action::song(&q)));
+            }
+            "next" | "skip" => "next", "previous" | "prev" | "back" => "previous", "play" | "resume" => "play", "pause" | "stop" => "pause",
             "toggle" | "playpause" => "toggle", "restart" => "restart", x => return Err(format!("unknown act {x:?} for media")) };
         let app = if a.text.is_empty() { s("app") } else { a.text };
         return Ok(Some(Action::media(act, &app, int("times")?.unwrap_or(1).clamp(1, 20) as u32)));
@@ -122,6 +130,12 @@ impl Lines {
             if !line.trim().is_empty() {
                 out.push(line.trim_end().to_string());
             }
+        }
+        // the last line often comes without its end: once it is a whole object, don't wait for more
+        let rest = self.0.trim();
+        if rest.starts_with('{') && rest.ends_with('}') && serde_json::from_str::<Value>(rest).is_ok() {
+            out.push(rest.to_string());
+            self.0.clear();
         }
         out
     }

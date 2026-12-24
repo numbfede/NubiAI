@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.4.2
+
+- Plays the song you ask for, hears you better, and always says when it is done.
+- "Play X by Y" goes straight to Spotify's quick search, without AI, and checks which song really started.
+- When an NVIDIA model goes silent, another one gets the same question after 2.5 seconds; NUBI no longer waits for an answer that never ends.
+- Clearer sound for the speech model, no more cut beginnings and endings, and it knows the names of your apps and artists.
+- Apps that are minimized are found. Spotify, Discord and other apps like them can be read.
+- Ctrl+Shift+Space opens NUBI when another program uses Ctrl+Alt+Space.
+
 ## 0.4.1
 
 - Skips songs once, and works in the app you name, on any screen.

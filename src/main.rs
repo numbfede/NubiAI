@@ -18,13 +18,13 @@ fn transcribe(wav: &str) {
     let audio: Vec<f32> = bytes.get(44..).unwrap_or_default().chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]]) as f32 / 32768.0).collect();
     let mut w = Whisper::new("it");
     let mut out = String::new();
-    for m in ["tiny", "small"] {
-        let r = w.load(m, &|_| {});
-        for _ in 0..2 {
-            let t = std::time::Instant::now();
-            out += &format!("{m}: {:?} {} ms\n", r.clone().and_then(|_| w.hear(m, &audio)), t.elapsed().as_millis());
-        }
-    }
+    let r = w.load("small", &|_| {});
+    let t = std::time::Instant::now();
+    let heard = r.and_then(|_| w.request("small", &audio));
+    let ms = t.elapsed().as_millis();
+    let command = heard.as_deref().ok().and_then(nubi::voice::command);
+    let quick = command.as_deref().and_then(nubi::router::route).map(|a| format!("{:?} {} {}", a.kind, a.keys, if a.name.is_empty() { a.text } else { a.name }));
+    out += &format!("heard   {heard:?} ({ms} ms)\ncommand {command:?}\nquick   {quick:?}\n");
     let _ = std::fs::write(format!("{wav}.txt"), out);
 }
 

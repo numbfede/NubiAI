@@ -22,7 +22,7 @@ The first start downloads a 32 MB model to hear its name. The first time you spe
 |---|---|
 | Say **"NUBI, …"** | hands-free |
 | Hold **Right Ctrl** | talk, release to send |
-| Click NUBI, or **Ctrl + Alt + Space** | type |
+| Click NUBI, or **Ctrl + Alt + Space** (**Ctrl + Shift + Space** if that is taken) | type |
 | **Esc Esc**, or the stop drop | stop everything |
 | Move the mouse | NUBI waits until you're done |
 | Drag NUBI | put it anywhere |
@@ -68,7 +68,8 @@ For each step, the text of the window in front, the names and titles of your oth
 player is playing, and sometimes a picture go to the brain you chose. Card numbers and common API keys are removed from the text, but not from pictures. **NVIDIA's free
 endpoint is a trial service** for testing and evaluation, and its terms allow it to use what you send to improve its
 models. Choose Claude before working on anything private. The NVIDIA key is encrypted by Windows for your user. The log in
-`%APPDATA%\NUBI` keeps errors, not your requests.
+`%APPDATA%\NUBI` keeps errors, not your requests. `artists.txt` next to it lists the artists you played, only to help
+the speech model spell them: it stays on your PC, and you can delete it.
 
 ## Updates
 
