@@ -162,6 +162,17 @@ impl Whisper {
         let s = once(&s);
         Ok(if s.starts_with(['[', '(', '*', '♪']) { String::new() } else { s })
     }
+
+    /// A whole request: requests about music get a second listen, with artists in mind.
+    pub fn request(&mut self, model: &str, audio: &[f32]) -> Result<String, String> {
+        let it = self.language == "it";
+        let first = self.hear(model, audio, &hint(it, false))?;
+        if !about_music(&first) {
+            return Ok(first);
+        }
+        let second = self.hear(model, audio, &hint(it, true))?;
+        Ok(merge(&first, &second))
+    }
 }
 
 enum Mode {
@@ -306,16 +317,10 @@ impl Listener {
             (self.out)(Event::Error(format!("{} {e}", tr("Riconoscimento vocale non disponibile:", "Speech recognition isn't available:"))));
             return String::new();
         }
-        let it = self.whisper.language == "it";
-        let mut hear = |music| self.whisper.hear(&model, audio, &hint(it, music)).unwrap_or_else(|e| {
+        self.whisper.request(&model, audio).unwrap_or_else(|e| {
             super::log(&format!("whisper: {e}"));
             String::new()
-        });
-        let first = hear(false);
-        if !about_music(&first) {
-            return first;
-        }
-        merge(&first, &hear(true))
+        })
     }
 
     fn finish(&mut self) {
