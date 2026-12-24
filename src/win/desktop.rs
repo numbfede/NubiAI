@@ -308,7 +308,8 @@ impl WindowsDesktop {
     fn app_windows(&self) -> Vec<HWND> {
         windows().into_iter().filter(|w| {
             let r = rect(*w);
-            pid(*w) != std::process::id() && r.right - r.left > 60 && r.bottom - r.top > 40 && !title(*w).is_empty() && !SHELL.contains(&class(*w).as_str())
+            // a minimized window keeps only a tiny rectangle, far off the screen
+            pid(*w) != std::process::id() && (unsafe { IsIconic(*w) }.as_bool() || (r.right - r.left > 60 && r.bottom - r.top > 40)) && !title(*w).is_empty() && !SHELL.contains(&class(*w).as_str())
         }).collect()
     }
 

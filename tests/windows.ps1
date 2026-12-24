@@ -45,6 +45,7 @@ Ask "salta questa canzone su spotify"
 Must "skips with Spotify minimized, and leaves it there" (([regex]::Matches($did, "PLAYING")).Count -eq 1 -and [U.W]::IsIconic($player.MainWindowHandle))
 Ask "apri spotify e metti siri di tha supreme"
 Must "finds a song with Spotify minimized" ($did -match "PLAYING SIRI" -and $said -match "OK (Ecco f|F)atto! Ora suona .*SIRI")
+$pad = (Get-Process notepad)[0]; [U.W]::ShowWindow($pad.MainWindowHandle, 6) | Out-Null; Start-Sleep 1 # minimized too
 Ask "scrivi latte nel blocco note"
 Must "a silent model and an answer without an end cost little time" ($took -lt 12)
 Must "says it is done" ($said -match "OK (Ecco f|F)atto! Ho scritto latte")
