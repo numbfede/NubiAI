@@ -16,8 +16,11 @@ build() { cargo build --release --target $T $EXTRA "$@"; }
 LOG=$(mktemp)
 if ! build "$@" 2>"$LOG"; then
   # ggml names its libraries without "lib" on Windows, and MinGW's linker wants it
-  ls $OUT/$T/release/build/whisper-rs-sys-*/out/lib/ggml*.a >/dev/null 2>&1 || { tail -60 "$LOG"; exit 1; }
-  for f in $OUT/$T/release/build/whisper-rs-sys-*/out/lib/ggml*.a; do cp "$f" "$(dirname "$f")/../lib$(basename "$f")"; done
+  FOUND=
+  for o in $OUT/$T/release/build/whisper-rs-sys-*/out; do
+    for f in $(find "$o" -name 'ggml*.a'); do mkdir -p "$o/lib"; cp "$f" "$o/lib/lib$(basename "$f")"; FOUND=1; done
+  done
+  [ -n "$FOUND" ] || { tail -60 "$LOG"; find $OUT/$T/release/build/whisper-rs-sys-*/ -name '*.a' -o -name '*.lib'; exit 1; }
   build "$@"
 fi
 ls -la $OUT/$T/release/*.exe
